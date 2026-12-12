@@ -18,7 +18,7 @@ services:
     environment:
       TUNETAG_DATA_DIR: /data
       # 留空则首次启动在 /data/secret.key 生成；跨机器迁移请显式设置，
-      # 否则已加密的 WebDAV / AList / 云盘凭据解不开
+      # 否则已加密的 WebDAV / AList 凭据解不开
       # TUNETAG_SECRET: "换成你自己的长口令"
       TUNETAG_HOST: "0.0.0.0"
       TUNETAG_PORT: "8003"
