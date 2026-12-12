@@ -61,9 +61,14 @@ export type Job = {
   message: string | null
   error_code: string | null
   error_msg: string | null
+  created_at?: string | null
+  started_at?: string | null
+  finished_at?: string | null
   counts?: Record<string, number>
   options?: Record<string, unknown>
 }
+
+export type CurrentJobs = { active: Job[]; recent: Job | null }
 
 export type JobItem = {
   id: number
@@ -296,6 +301,8 @@ export const api = {
   resetPriority: () => req<PriorityPayload>('/api/sources/priority', { method: 'DELETE' }),
   job: (id: number) => req<Job>(`/api/jobs/${id}`),
   jobs: (active = false) => req<Job[]>(`/api/jobs?active=${active}`),
+  /** 当前在跑的任务 + 最近结束的一个；刷新页面靠它把进度条找回来。 */
+  currentJobs: () => req<CurrentJobs>('/api/jobs/current'),
   jobItems: (id: number, status?: string) =>
     req<JobItem[]>(`/api/jobs/${id}/items${status ? `?status=${status}` : ''}`),
   pauseJob: (id: number) => post<Job>(`/api/jobs/${id}/pause`),

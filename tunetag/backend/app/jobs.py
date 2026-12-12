@@ -157,6 +157,7 @@ class JobRunner:
     async def _run(self, job_id: int, factory) -> None:  # noqa: ANN001
         self.current_job_id = job_id
         last_push = 0.0
+        last_payload: tuple[int, int, str] | None = None
 
         async with factory() as session:
             job = await session.get(Job, job_id)
@@ -177,21 +178,54 @@ class JobRunner:
                 return
 
             async def progress(done: int, total: int, message: str) -> None:
-                nonlocal last_push
-                now = time.monotonic()
-                if now - last_push < 0.8 and done != total:
+                """进度写库走独立 session。
+
+                扫描器的工作 session 同时在做列目录/读标签的并发 I/O，两个协程
+                共用同一个 AsyncSession 会触发 ``Session is already flushing``。
+                这里只 UPDATE job 一行，WAL + busy_timeout=5000 足够扛住。
+                另外：消息只要变了就立刻推（不受节流），慢网盘列目录时用户
+                每秒都能看到「列目录 N · 耗时 Xs」在动，而不是 4/4 卡死。
+                """
+                nonlocal last_push, last_payload
+                payload = (done, max(total, done), message)
+                if payload == last_payload:
                     return
-                last_push = now
-                job.done = done
-                job.total = max(total, done)
-                job.message = message
-                await session.commit()
+                now = time.monotonic()
+                if now - last_push < 0.4 and last_payload is not None and message == last_payload[2]:
+                    return
+                last_push, last_payload = now, payload
+                async with factory() as ps:
+                    await ps.execute(
+                        update(Job)
+                        .where(Job.id == job_id)
+                        .values(done=done, total=max(total, done), message=message)
+                    )
+                    await ps.commit()
+
+            async def should_stop() -> bool:
+                """扫描期间用户在别的请求里点了取消/暂停，读 DB 里的真实状态。"""
+                async with factory() as ps:
+                    status = (
+                        await ps.execute(select(Job.status).where(Job.id == job_id))
+                    ).scalar_one_or_none()
+                return status in ("cancelled", "paused")
 
             try:
                 options = json.loads(job.options or "{}")
                 if job.kind == "scan":
-                    stats = await scan_library(session, library, force=bool(options.get("force")), progress=progress)
-                    job.message = f"列目录 {stats.dirs_listed}，读标签 {stats.meta_read}，新增 {stats.tracks_added}"
+                    stats = await scan_library(
+                        session,
+                        library,
+                        force=bool(options.get("force")),
+                        progress=progress,
+                        should_stop=should_stop,
+                    )
+                    # 被取消/暂停时别把消息改成「扫描完成」，否则用户以为跑完了
+                    if not await should_stop():
+                        job.message = (
+                            f"扫描完成｜共 {stats.audio_seen} 首，列目录 {stats.dirs_listed}，"
+                            f"读标签 {stats.meta_read}，新增 {stats.tracks_added}"
+                        )
                 elif job.kind == "scrape":
                     await self._ensure_items(session, job, library, options, kind="scrape")
                     job.message = await self._run_scrape(session, job, library, options, progress)
@@ -243,11 +277,27 @@ class JobRunner:
                     await session.commit()
                 raise
             finally:
+                # 读 DB 里的真实状态：cancel / pause 是别的 HTTP 请求写的，
+                # 主 session 里的 job 对象还是缓存的 "running"，只按它判断会把
+                # 用户刚点的「取消」覆盖成 success（真机上踩过）。
+                async with factory() as ps:
+                    row = (
+                        await ps.execute(select(Job.status, Job.message).where(Job.id == job_id))
+                    ).first()
+                db_status = row[0] if row else None
+                db_message = row[1] if row else None
                 job = await session.get(Job, job_id)
-                if job is not None and job.status == "running":
-                    job.status = "success"
-                if job is not None and job.status not in ("paused", "pending"):
-                    job.finished_at = job.finished_at or utcnow()
+                if job is not None:
+                    if job.status == "running" and db_status == "running":
+                        job.status = "success"
+                    elif db_status in ("paused", "cancelled", "failed"):
+                        job.status = db_status
+                        if db_status in ("paused", "cancelled"):
+                            label = "已暂停" if db_status == "paused" else "已取消"
+                            if label not in (db_message or ""):
+                                job.message = f"{label}｜{db_message or ''}".strip("｜")
+                    if job.status not in ("paused", "pending"):
+                        job.finished_at = job.finished_at or utcnow()
                 await session.commit()
             self.current_job_id = None
 

@@ -81,3 +81,23 @@ async def test_scan_twice_is_cheap(session, music_dir):
     assert second.meta_read == 0
     assert second.tracks_added == 0
     assert second.dirs_skipped == 2
+
+
+@pytest.mark.asyncio
+async def test_current_jobs_endpoint(client):
+    """「当前任务」入口：路由不能被 /{job_id} 抢走，且返回 active/recent 两段。"""
+    resp = await client.get("/api/jobs/current")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["active"] == []
+    assert body["recent"] is None
+
+
+@pytest.mark.asyncio
+async def test_current_jobs_endpoint(client):
+    """「当前任务」入口：路由不能被 /{job_id} 抢走，且返回 active/recent 两段。"""
+    resp = await client.get("/api/jobs/current")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["active"] == []
+    assert body["recent"] is None

@@ -245,3 +245,111 @@ async def test_dir_with_untracked_audio_is_relisted(session):
     assert stats.tracks_added == 1
     track = (await session.execute(select(Track))).scalars().first()
     assert track is not None and track.rel_path == "A/one.mp3"
+
+
+@pytest.mark.asyncio
+async def test_scan_progress_is_fine_grained(session):
+    """扫描进度不能恒 100%：done=已处理、total=已发现，列目录阶段也要推。
+
+    旧实现每层推 (discovered, discovered)，慢网盘列目录期间用户看到的就是
+    「4/4 卡住不动」。这里锁死新语义，防止回退。
+    """
+    lib = make_lib()
+    session.add(lib)
+    await session.commit()
+
+    adapter = FakeStorage({"A/one.mp3": (MP3, 100.0), "B/two.flac": (FLAC, 200.0)})
+    pushes: list[tuple[int, int, str]] = []
+
+    async def progress(done: int, total: int, message: str) -> None:
+        pushes.append((done, total, message))
+
+    stats = await Scanner(session, adapter, progress).run(lib)
+    assert stats.audio_seen == 2
+    assert pushes, "扫描过程至少要推一次进度"
+    assert all(d <= t for d, t, _ in pushes), "done 不能超过 total"
+    assert any(d < t for d, t, _ in pushes), "必须出现 done<total 的中间态"
+    assert any("正在列目录" in m for _, _, m in pushes), "列目录阶段要有进度消息"
+    assert pushes[-1][0] == pushes[-1][1] == 2, "终态进度收满"
+    assert "扫描完成" in pushes[-1][2]
+
+
+@pytest.mark.asyncio
+async def test_scan_progress_is_fine_grained(session):
+    """扫描进度不能恒 100%：done=已处理、total=已发现，列目录阶段也要推。
+
+    旧实现每层推 (discovered, discovered)，慢网盘列目录期间用户看到的就是
+    「4/4 卡住不动」。这里锁死新语义，防止回退。
+    """
+    lib = make_lib()
+    session.add(lib)
+    await session.commit()
+
+    adapter = FakeStorage({"A/one.mp3": (MP3, 100.0), "B/two.flac": (FLAC, 200.0)})
+    pushes: list[tuple[int, int, str]] = []
+
+    async def progress(done: int, total: int, message: str) -> None:
+        pushes.append((done, total, message))
+
+    stats = await Scanner(session, adapter, progress).run(lib)
+    assert stats.audio_seen == 2
+    assert pushes, "扫描过程至少要推一次进度"
+    assert all(d <= t for d, t, _ in pushes), "done 不能超过 total"
+    assert any(d < t for d, t, _ in pushes), "必须出现 done<total 的中间态"
+    assert any("正在列目录" in m for _, _, m in pushes), "列目录阶段要有进度消息"
+    assert pushes[-1][0] == pushes[-1][1] == 2, "终态进度收满"
+    assert "扫描完成" in pushes[-1][2]
+
+
+@pytest.mark.asyncio
+async def test_scan_stops_when_user_cancels(session):
+    """取消/暂停要在目录层边界生效，不能让扫描闷头跑完整个网盘。"""
+    lib = make_lib()
+    session.add(lib)
+    await session.commit()
+
+    adapter = FakeStorage(
+        {
+            "A/one.mp3": (MP3, 100.0),
+            "B/two.flac": (FLAC, 200.0),
+            "C/three.wav": (WAV, 300.0),
+        }
+    )
+    checks = 0
+
+    async def stop() -> bool:
+        nonlocal checks
+        checks += 1
+        return checks > 1  # 放行根目录层，下一层停
+
+    stats = await Scanner(session, adapter, None, stop).run(lib)
+    assert checks >= 2
+    assert stats.dirs_listed == 1, "停止后不应继续列下一层目录"
+    assert stats.audio_seen == 0
+
+
+@pytest.mark.asyncio
+async def test_scan_stops_when_user_cancels(session):
+    """取消/暂停要在目录层边界生效，不能让扫描闷头跑完整个网盘。"""
+    lib = make_lib()
+    session.add(lib)
+    await session.commit()
+
+    adapter = FakeStorage(
+        {
+            "A/one.mp3": (MP3, 100.0),
+            "B/two.flac": (FLAC, 200.0),
+            "C/three.wav": (WAV, 300.0),
+        }
+    )
+    checks = 0
+
+    async def stop() -> bool:
+        nonlocal checks
+        checks += 1
+        return checks > 1  # 放行根目录层，下一层停
+
+    stats = await Scanner(session, adapter, None, stop).run(lib)
+    assert checks >= 2
+    assert stats.dirs_listed == 1, "停止后不应继续列下一层目录"
+    assert stats.audio_seen == 0

@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..db import get_session, get_session_factory
 from ..jobs import ACTIVE_STATUSES, job_counts, reset_items
 from ..models import Job, JobItem, Track, utcnow
-from ..schemas import JobItemOut, JobOut
+from ..schemas import CurrentJobsOut, JobItemOut, JobOut
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
@@ -81,6 +81,30 @@ async def list_jobs(
         stmt = stmt.where(Job.status == status)
     rows = (await session.execute(stmt)).scalars().all()
     return [await _out(session, job) for job in rows]
+
+
+@router.get("/current", response_model=CurrentJobsOut)
+async def current_jobs(session: AsyncSession = Depends(get_session)):
+    """当前在跑的任务 + 最近结束的一个任务。
+
+    路由必须放在 ``/{job_id}`` 前面，否则 ``current`` 会被当成 int 主键解析而 422。
+    前端用它做「当前任务」入口和刷新后的进度恢复：关掉进度条、切资料库、
+    甚至重新打开页面，都不会把后台任务弄丢。
+    """
+    active_rows = (
+        await session.execute(
+            select(Job).where(Job.status.in_(ACTIVE_STATUSES)).order_by(Job.id.desc()).limit(20)
+        )
+    ).scalars().all()
+    recent_row = (
+        await session.execute(
+            select(Job).where(Job.status.in_(TERMINAL)).order_by(Job.id.desc()).limit(1)
+        )
+    ).scalar_one_or_none()
+    return CurrentJobsOut(
+        active=[await _out(session, job) for job in active_rows],
+        recent=await _out(session, recent_row) if recent_row is not None else None,
+    )
 
 
 @router.get("/{job_id}", response_model=JobOut)

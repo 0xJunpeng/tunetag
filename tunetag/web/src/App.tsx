@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   api,
@@ -6,6 +6,7 @@ import {
   fmtPct,
   fmtSize,
   watchJob,
+  type CurrentJobs,
   type Job,
   type Library,
   type PriorityMatrix,
@@ -15,6 +16,37 @@ import {
 } from './api'
 import { TrackDetail } from './TrackDetail'
 import { useTheme } from './theme'
+
+const JOB_KIND: Record<string, string> = { scan: '扫描', scrape: '刮削', apply: '写入', rollback: '回滚' }
+const JOB_STATUS: Record<string, string> = {
+  pending: '排队中', running: '运行中', paused: '已暂停',
+  success: '已完成', failed: '失败', cancelled: '已取消',
+}
+const ACTIVE_STATUS = ['pending', 'running', 'paused']
+
+function fmtClock(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m}m ${s % 60}s`
+  return `${Math.floor(m / 60)}h ${m % 60}m`
+}
+
+/** 后端存的是 UTC naive datetime（无 Z 后缀），必须补 Z 再解析，否则本地时区会多算 8 小时。 */
+function parseUtc(value: string): number | null {
+  const text = value.includes('T') ? value : value.replace(' ', 'T')
+  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)
+  const t = new Date(hasZone ? text : `${text}Z`).getTime()
+  return Number.isFinite(t) ? t : null
+}
+
+function jobElapsed(job: Job): string | null {
+  if (!job.started_at) return null
+  const start = parseUtc(job.started_at)
+  if (start === null) return null
+  const end = job.finished_at ? (parseUtc(job.finished_at) ?? Date.now()) : Date.now()
+  return fmtClock((end - start) / 1000)
+}
 
 const STATUS: Record<string, { label: string; color: string }> = {
   new: { label: '未刮削', color: 'var(--new)' },
@@ -521,7 +553,15 @@ function Overview({ onClose }: { onClose: () => void }) {
 
 function JobBanner({ job, onChange, onClose }: { job: Job; onChange: (j: Job) => void; onClose: () => void }) {
   const [showItems, setShowItems] = useState(false)
+  // 每秒重渲染一次，让「用时」持续走动——慢网盘列目录时这也是一条活着的心跳
+  const [, forceTick] = useState(0)
   const qc = useQueryClient()
+  const active = ACTIVE_STATUS.includes(job.status)
+  useEffect(() => {
+    if (!active) return
+    const timer = window.setInterval(() => forceTick((v) => v + 1), 1000)
+    return () => window.clearInterval(timer)
+  }, [active])
   const items = useQuery({
     queryKey: ['job-items', job.id],
     queryFn: () => api.jobItems(job.id),
@@ -540,26 +580,28 @@ function JobBanner({ job, onChange, onClose }: { job: Job; onChange: (j: Job) =>
       qc.invalidateQueries({ queryKey: ['tree'] })
       qc.invalidateQueries({ queryKey: ['tracks'] })
       qc.invalidateQueries({ queryKey: ['stats'] })
+      qc.invalidateQueries({ queryKey: ['current-jobs'] })
+      qc.invalidateQueries({ queryKey: ['jobs-history'] })
     },
     onError: (e: Error) => window.alert(e.message),
   })
   const counts = job.counts ?? {}
-  const active = ['pending', 'running', 'paused'].includes(job.status)
   const failedCount = counts.failed ?? 0
   const pct = job.total ? Math.min(100, Math.round((job.done / job.total) * 100)) : 0
-  const kindLabel = job.kind === 'scrape' ? '刮削' : job.kind === 'apply' ? '写入' : job.kind === 'scan' ? '扫描' : '回滚'
+  const msg = job.status === 'failed' ? job.error_msg : job.message ?? JOB_STATUS[job.status] ?? job.status
+  const elapsed = active ? jobElapsed(job) : null
   return (
     <>
       <div className={`banner ${job.status === 'failed' ? 'failed' : ''} ${job.status === 'paused' ? 'paused' : ''}`}>
-        <span className={`job-state ${job.status}`}>{job.status}</span>
-        <span><b>{kindLabel}</b> 任务 #{job.id}</span>
-        <span style={{ maxWidth: 420, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {job.status === 'failed' ? job.error_msg : job.message ?? job.status}
-        </span>
-        <div className="progress">
+        <span className={`job-state ${job.status}`}>{JOB_STATUS[job.status] ?? job.status}</span>
+        <span><b>{JOB_KIND[job.kind] ?? job.kind}</b> 任务 #{job.id}</span>
+        {active && <span className="live-dot" title="后台任务实时运行中，进度每秒刷新" />}
+        <span className="banner-msg" title={msg ?? ''}>{msg}</span>
+        <div className={`progress ${active ? 'running' : ''} ${job.total ? '' : 'indeterminate'}`}>
           <i style={{ width: job.total ? `${pct}%` : '30%' }} />
         </div>
-        <span className="num">{pct}% · {job.done}/{job.total}</span>
+        <span className="num">{job.total ? `${pct}% · ${job.done}/${job.total}` : '正在列目录…'}</span>
+        {elapsed && <span className="count-chip">用时 {elapsed}</span>}
         <span className="count-chip ok">{counts.success ?? 0} 成功</span>
         {!!failedCount && <span className="count-chip bad">{failedCount} 失败</span>}
         {!!counts.pending && <span className="count-chip">{counts.pending} 待处理</span>}
@@ -578,7 +620,7 @@ function JobBanner({ job, onChange, onClose }: { job: Job; onChange: (j: Job) =>
         {!active && !!failedCount && (
           <button className="ghost" disabled={ctrl.isPending} onClick={() => ctrl.mutate('retry')}>重试失败项</button>
         )}
-        <button className="ghost" onClick={onClose}>×</button>
+        <button className="ghost" onClick={onClose} title="隐藏进度条（任务仍会在后台继续）">×</button>
       </div>
       {showItems && (
         <div className="failed-list">
@@ -687,6 +729,109 @@ function History({ onClose, onJob }: { onClose: () => void; onJob: (j: Job) => v
   )
 }
 
+type JobAction = 'pause' | 'resume' | 'cancel' | 'retry'
+
+function JobCard({
+  job, onPick, onAction, busy,
+}: {
+  job: Job
+  onPick: (j: Job) => void
+  onAction: (id: number, action: JobAction) => void
+  busy: boolean
+}) {
+  const active = ACTIVE_STATUS.includes(job.status)
+  const pct = job.total ? Math.min(100, Math.round((job.done / job.total) * 100)) : 0
+  const failed = job.counts?.failed ?? 0
+  return (
+    <div className="job-card">
+      <div className="job-card-head">
+        <span className={`job-state ${job.status}`}>{JOB_STATUS[job.status] ?? job.status}</span>
+        <b>{JOB_KIND[job.kind] ?? job.kind} #{job.id}</b>
+        <span className="mono">{job.done}/{job.total}</span>
+        {jobElapsed(job) && <span className="hint">用时 {jobElapsed(job)}</span>}
+        <div className="spacer" />
+        <button className="ghost mini-btn" onClick={() => onPick(job)}>显示进度条</button>
+      </div>
+      <div className={`progress ${active ? 'running' : ''} ${job.total ? '' : 'indeterminate'}`}>
+        <i style={{ width: job.total ? `${pct}%` : '30%' }} />
+      </div>
+      <div className="hint job-card-msg" title={job.message ?? ''}>{job.message ?? '—'}</div>
+      <div className="job-card-actions">
+        {active && job.status !== 'paused' && (
+          <button className="ghost mini-btn" disabled={busy} onClick={() => onAction(job.id, 'pause')}>暂停</button>
+        )}
+        {(job.status === 'paused' || job.status === 'failed') && (
+          <button className="ghost mini-btn" disabled={busy} onClick={() => onAction(job.id, 'resume')}>继续</button>
+        )}
+        {active && (
+          <button className="ghost mini-btn" disabled={busy} onClick={() => onAction(job.id, 'cancel')}>取消</button>
+        )}
+        {!active && failed > 0 && (
+          <button className="ghost mini-btn" disabled={busy} onClick={() => onAction(job.id, 'retry')}>重试失败项</button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function CurrentJob({
+  data, onClose, onJob,
+}: {
+  data?: CurrentJobs
+  onClose: () => void
+  onJob: (j: Job) => void
+}) {
+  const qc = useQueryClient()
+  const ctrl = useMutation({
+    mutationFn: ({ id, action }: { id: number; action: JobAction }) => {
+      if (action === 'pause') return api.pauseJob(id)
+      if (action === 'resume') return api.resumeJob(id)
+      if (action === 'cancel') return api.cancelJob(id)
+      return api.retryJob(id, true)
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['current-jobs'] })
+      qc.invalidateQueries({ queryKey: ['jobs-history'] })
+      qc.invalidateQueries({ queryKey: ['tree'] })
+      qc.invalidateQueries({ queryKey: ['tracks'] })
+      qc.invalidateQueries({ queryKey: ['stats'] })
+    },
+    onError: (e: Error) => window.alert(e.message),
+  })
+  const active = data?.active ?? []
+  const recent = data?.recent ?? null
+  const pick = (j: Job) => { onJob(j); onClose() }
+  const act = (id: number, action: JobAction) => ctrl.mutate({ id, action })
+  return (
+    <div className="modal" onClick={onClose}>
+      <div className="modal-card wide" onClick={(e) => e.stopPropagation()}>
+        <div className="source-head">
+          <h3 style={{ margin: 0 }}>当前任务</h3>
+          <div className="spacer" />
+          <button className="ghost" onClick={() => qc.invalidateQueries({ queryKey: ['current-jobs'] })}>刷新</button>
+          <button className="ghost" onClick={onClose}>×</button>
+        </div>
+        <div className="hint">
+          后台任务不会因为关掉进度条或关闭页面而停止，刷新后可从这里找回。
+          扫描大网盘时「已发现 / 已处理」会随列目录逐步增长，进度数字停留时请看消息里的耗时是否在走。
+        </div>
+        {!data && <div className="hint">加载中…</div>}
+        {data && active.length === 0 && <div className="empty-jobs">当前没有运行中的任务</div>}
+        {active.map((j) => (
+          <JobCard key={j.id} job={j} onPick={pick} onAction={act} busy={ctrl.isPending} />
+        ))}
+        {recent && (
+          <>
+            <div className="section-title">最近一次任务</div>
+            <JobCard job={recent} onPick={pick} onAction={act} busy={ctrl.isPending} />
+          </>
+        )}
+        <button className="ghost" onClick={onClose}>关闭</button>
+      </div>
+    </div>
+  )
+}
+
 export default function App() {
   const qc = useQueryClient()
   // 位置同步到 URL：便于直接分享「某个库某个目录」，也方便无头截图核对。
@@ -700,6 +845,9 @@ export default function App() {
   const [bucket, setBucket] = useState('')
   const [selectedTrack, setSelectedTrack] = useState<number | null>(null)
   const [job, setJob] = useState<Job | null>(null)
+  const [showCurrentJob, setShowCurrentJob] = useState(false)
+  // 用户主动 × 掉的进度条不要被 5 秒一次的「当前任务」轮询又弹回来
+  const dismissedJob = useRef<number | null>(null)
   const [showSettings, setShowSettings] = useState(false)
   const [showOverview, setShowOverview] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
@@ -716,7 +864,14 @@ export default function App() {
   const libraries = useQuery({ queryKey: ['libraries'], queryFn: api.libraries })
   const stats = useQuery({ queryKey: ['stats'], queryFn: api.stats })
   const sourceOptions = useQuery({ queryKey: ['sources'], queryFn: api.sources })
+  // 顶栏徽标 + 刷新恢复：服务端才是任务状态的唯一真相
+  const currentJobs = useQuery({
+    queryKey: ['current-jobs'],
+    queryFn: api.currentJobs,
+    refetchInterval: 5000,
+  })
   const libs = libraries.data ?? []
+  const activeJobs = currentJobs.data?.active ?? []
 
   useEffect(() => {
     if (libraryId === null && libs.length) setLibraryId(libs[0].id)
@@ -743,8 +898,21 @@ export default function App() {
     enabled: libraryId !== null,
   })
 
+  // 刷新页面 / 切资料库 / 关掉进度条之后，把服务端仍在跑的任务找回来
+  useEffect(() => {
+    if (!activeJobs.length) return
+    const latest = activeJobs[0]
+    setJob((prev) => {
+      if (prev && ACTIVE_STATUS.includes(prev.status)) return prev
+      if (dismissedJob.current === latest.id) return prev
+      return latest
+    })
+  }, [currentJobs.data])
+
   const startJob = (jobId: number) => {
+    dismissedJob.current = null
     setJob({ id: jobId, kind: '', library_id: libraryId, status: 'pending', total: 0, done: 0, message: '排队中', error_code: null, error_msg: null })
+    qc.invalidateQueries({ queryKey: ['current-jobs'] })
   }
 
   const scan = useMutation({
@@ -831,8 +999,9 @@ export default function App() {
     )
   }
 
-  // paused 也算"占用"：一个任务还没处理完，别让用户再叠一个上去
-  const running = job && (job.status === 'running' || job.status === 'pending' || job.status === 'paused')
+  // paused 也算"占用"：一个任务还没处理完，别让用户再叠一个上去。
+  // 以服务端的活跃任务为准——用户关掉进度条后本地 job 是 null，但后台还在跑。
+  const running = activeJobs.length > 0 || !!(job && ACTIVE_STATUS.includes(job.status))
   const items = tracks.data?.items ?? []
   const scrape = stats.data?.scrape
 
@@ -852,6 +1021,14 @@ export default function App() {
           <span>体积<b>{fmtSize(stats.data?.size_bytes)}</b></span>
         </div>
         <button className="ghost" onClick={() => setShowOverview(true)}>总览</button>
+        <button
+          className={`ghost task-entry ${activeJobs.length ? 'busy' : ''}`}
+          onClick={() => { currentJobs.refetch(); setShowCurrentJob(true) }}
+          title="查看当前正在运行的任务，或找回刷新前的进度"
+        >
+          {activeJobs.length > 0 && <span className="task-pulse" />}
+          当前任务{activeJobs.length ? ` · ${activeJobs.length}` : ''}
+        </button>
         <button className="ghost" onClick={() => setShowHistory(true)}>历史</button>
         <button className="ghost" onClick={() => setShowSettings(true)}>音源</button>
         <button className="ghost theme-toggle" onClick={toggleTheme} title={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}>
@@ -986,7 +1163,13 @@ export default function App() {
             </div>
           )}
 
-          {job && <JobBanner job={job} onChange={setJob} onClose={() => setJob(null)} />}
+          {job && (
+            <JobBanner
+              job={job}
+              onChange={setJob}
+              onClose={() => { dismissedJob.current = job.id; setJob(null) }}
+            />
+          )}
 
           <div className="table-wrap">
             <table>
@@ -1052,6 +1235,13 @@ export default function App() {
       </div>
 
       {showOverview && <Overview onClose={() => setShowOverview(false)} />}
+      {showCurrentJob && (
+        <CurrentJob
+          data={currentJobs.data}
+          onClose={() => setShowCurrentJob(false)}
+          onJob={(j) => { dismissedJob.current = null; setJob(j) }}
+        />
+      )}
       {showHistory && <History onClose={() => setShowHistory(false)} onJob={setJob} />}
       {showSettings && <SourceSettings onClose={() => setShowSettings(false)} />}
       {showAddLibrary && (

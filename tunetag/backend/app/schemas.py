@@ -93,6 +93,16 @@ class JobOut(BaseModel):
     options: dict = {}
 
 
+class CurrentJobsOut(BaseModel):
+    """「当前任务」入口的数据：正在跑的（可能不止一个）+ 最近结束的一个。
+
+    前端刷新页面时靠它把进度条找回来，不必依赖浏览器内存里的任务 id。
+    """
+
+    active: list[JobOut] = []
+    recent: JobOut | None = None
+
+
 class StatsOut(BaseModel):
     libraries: int
     tracks: int

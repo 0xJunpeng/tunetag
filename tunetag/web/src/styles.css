@@ -516,6 +516,76 @@ tr.selected td:first-child { color: #fff; }
 .job-state.running { color: var(--accent); border-color: rgba(124, 140, 255, .4); }
 .job-state.paused  { color: var(--warn); border-color: rgba(251, 191, 36, .35); }
 
+/* ---- 任务实时进度：阶段消息 / 心跳 /  indeterminate ---- */
+.banner-msg {
+  flex: 1 1 240px;
+  min-width: 120px;
+  max-width: 620px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.banner .progress { flex: 0 1 220px; min-width: 90px; }
+.live-dot, .task-pulse {
+  width: 7px; height: 7px; flex: 0 0 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+  animation: live-pulse 1.4s ease-in-out infinite;
+}
+@keyframes live-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .45; transform: scale(.75); }
+}
+.progress.running > i {
+  background-image: linear-gradient(115deg,
+    rgba(255,255,255,.22) 25%, transparent 25%, transparent 50%,
+    rgba(255,255,255,.22) 50%, rgba(255,255,255,.22) 75%, transparent 75%);
+  background-size: 26px 26px;
+  animation: progress-stripes .9s linear infinite;
+}
+@keyframes progress-stripes { from { background-position: 0 0; } to { background-position: 26px 0; } }
+.progress.indeterminate > i { width: 32% !important; animation: progress-slide 1.5s ease-in-out infinite; }
+@keyframes progress-slide {
+  0% { transform: translateX(-105%); }
+  100% { transform: translateX(320%); }
+}
+
+/* ---- 顶栏「当前任务」入口 ---- */
+.topbar .task-entry { display: inline-flex; align-items: center; gap: 7px; }
+.topbar .task-entry.busy {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+
+/* ---- 当前任务面板 ---- */
+.empty-jobs {
+  padding: 26px 12px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+}
+.job-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--bg-elev);
+}
+.job-card-head { display: flex; align-items: center; gap: 10px; font-size: 12px; flex-wrap: wrap; }
+.job-card-head b { font-weight: 600; }
+.job-card .progress { max-width: none; flex: none; width: 100%; }
+.job-card-msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-card-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.job-card-actions:empty { display: none; }
+
 .failed-list {
   border-bottom: 1px solid var(--line-soft);
   background: var(--strip-bg);

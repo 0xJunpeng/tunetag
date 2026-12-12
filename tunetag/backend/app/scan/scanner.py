@@ -20,6 +20,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hashlib
 import time
 from dataclasses import dataclass, field
@@ -40,6 +42,7 @@ IGNORED_NAMES = {".ds_store", "thumbs.db", "desktop.ini", "@eadir", "#recycle", 
 IGNORED_PREFIXES = (".", "@", "#")
 
 ProgressFn = Callable[[int, int, str], Awaitable[None]]
+StopFn = Callable[[], Awaitable[bool]]
 
 
 @dataclass
@@ -124,10 +127,12 @@ class Scanner:
         session: AsyncSession,
         adapter: StorageAdapter,
         progress: ProgressFn | None = None,
+        should_stop: StopFn | None = None,
     ) -> None:
         self.session = session
         self.adapter = adapter
         self.progress = progress
+        self.should_stop = should_stop
         self.stats = ScanStats()
         self.settings = get_settings()
 
@@ -144,45 +149,116 @@ class Scanner:
         #      会永久停在「有文件、无曲目」的幽灵状态
         self.dirty_dirs: set[str] = set()
         self._mtime_tol = 1.0 if adapter.kind == "webdav" else 1e-6
+        # 进度语义：total = 目前"已发现"的音频数（BFS 逐层增长），
+        # done = 其中"已处理"的（指纹跳过或读完标签）。
+        # 旧实现传 (discovered, discovered)，永远 100%，而且列目录/读标签
+        # 这类慢网络 I/O 期间一次都不推——用户看到的就是「4/4 卡住不动」。
         self._discovered = 0
+        self._processed = 0
+        self._stage = "准备中"
+        self._t0 = time.time()
+        self._beat_task: asyncio.Task | None = None
+        self._push_lock = asyncio.Lock()
+        self._stopped = False
+
+    # ---------- 进度心跳 ----------
+    async def _push(self) -> None:
+        """把当前阶段推给任务表。消息里带耗时，保证慢 I/O 期间每秒都变。"""
+        if not self.progress:
+            return
+        async with self._push_lock:
+            elapsed = time.time() - self._t0
+            message = (
+                f"{self._stage}｜已发现 {self._discovered} 首 · 已处理 {self._processed} 首"
+                f" · 列目录 {self.stats.dirs_listed} · 读标签 {self.stats.meta_read}"
+                f" · 耗时 {elapsed:.0f}s"
+            )
+            await self.progress(self._processed, self._discovered, message)
+
+    async def _beat(self) -> None:
+        """列目录/读标签可能几十秒没有回调，这里每秒推一次，避免 UI 假死。"""
+        try:
+            while True:
+                await asyncio.sleep(1.0)
+                await self._push()
+        except asyncio.CancelledError:
+            return
+
+    async def _stop_requested(self) -> bool:
+        """用户点了「取消 / 暂停」：在目录层和批次边界上及时收手。
+
+        扫描不像刮削/写入有 job_item 循环可以每条检查，只能在批次之间查一次；
+        配合 1 秒心跳，慢网盘上也最多再跑一批（16 首）就停。
+        """
+        if self._stopped:
+            return True
+        if self.should_stop and await self.should_stop():
+            self._stopped = True
+        return self._stopped
 
     # ---------- 入口 ----------
     async def run(self, library: Library, force: bool = False) -> ScanStats:
         t0 = time.time()
-        await self._preload(library.id)
+        self._t0 = t0
+        self._stage = "正在列目录"
+        if self.progress:
+            self._beat_task = asyncio.create_task(self._beat(), name="tunetag-scan-heartbeat")
+        try:
+            await self._preload(library.id)
 
-        level = [_DirTask("", None, None)]
-        while level:
-            listings = await gather_limited(
-                [self._fetch_listing(task.rel, task.mtime, force) for task in level], 4
-            )
+            level = [_DirTask("", None, None)]
+            while level:
+                if await self._stop_requested():
+                    return self.stats
+                listings = await gather_limited(
+                    [self._fetch_listing(task.rel, task.mtime, force) for task in level], 4
+                )
 
-            pending_subdirs: list[tuple[str, float | None]] = []
-            candidates: list[_Candidate] = []
-            for task, children in zip(level, listings):
-                if children is None:
-                    continue
-                subdirs, files = self._apply_dir(library.id, task, children)
-                pending_subdirs.extend(subdirs)
-                candidates.extend(files)
+                pending_subdirs: list[tuple[str, float | None]] = []
+                candidates: list[_Candidate] = []
+                for task, children in zip(level, listings):
+                    if children is None:
+                        continue
+                    subdirs, files = self._apply_dir(library.id, task, children)
+                    pending_subdirs.extend(subdirs)
+                    candidates.extend(files)
 
-            await self.session.flush()
-            next_level = [_DirTask(rel, self.entries[rel].id, mtime) for rel, mtime in pending_subdirs]
-            await self.session.commit()
-
-            if candidates:
-                await self._process_files(candidates, force=force)
+                await self.session.flush()
+                next_level = [_DirTask(rel, self.entries[rel].id, mtime) for rel, mtime in pending_subdirs]
                 await self.session.commit()
+                await self._push()
 
-            level = next_level
+                if candidates:
+                    self._stage = "正在读取标签"
+                    await self._process_files(candidates, force=force)
+                    await self.session.commit()
+                    self._stage = "正在列目录"
+                    await self._push()
 
-        await self._sweep_missing()
-        library.last_scan_at = utcnow()
-        await self.session.commit()
+                if self._stopped:
+                    return self.stats
+                level = next_level
+
+            self._stage = "整理索引"
+            await self._sweep_missing()
+            library.last_scan_at = utcnow()
+            await self.session.commit()
+        finally:
+            if self._beat_task is not None:
+                self._beat_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self._beat_task
+                self._beat_task = None
 
         self.stats.elapsed = time.time() - t0
         if self.progress:
-            await self.progress(self._discovered, self._discovered, "扫描完成")
+            # 终态：done == total，进度条收满
+            await self.progress(
+                self._discovered,
+                self._discovered,
+                f"扫描完成｜共 {self._discovered} 首，读标签 {self.stats.meta_read} 首，"
+                f"列目录 {self.stats.dirs_listed}，耗时 {self.stats.elapsed:.0f}s",
+            )
         return self.stats
 
     # ---------- 预处理 ----------
@@ -322,9 +398,12 @@ class Scanner:
                     track.status = "new"
                     self.stats.resurrected += 1
                 cand.entry.state = "scanned"
+                self._processed += 1
                 continue
             todo.append(cand)
 
+        if self.progress:
+            await self._push()
         if not todo:
             return
 
@@ -334,20 +413,31 @@ class Scanner:
             except Exception as exc:  # noqa: BLE001 - 兜底：扫描必须跑完
                 return AudioMeta(format="unknown", notes=[f"读取异常：{type(exc).__name__}"])
 
-        metas = await gather_limited([_safe(c) for c in todo], self.settings.scan_concurrency)
+        # 分批读标签、分批落库：一次性 gather 全部 400 首会让进度条在
+        # 「4/406」停好几分钟（网盘 range 请求慢），而且主 session 的写事务
+        # 会一直占着 SQLite 写锁，进度心跳根本推不动。
+        batch_size = max(8, self.settings.scan_concurrency * 2)
+        for start in range(0, len(todo), batch_size):
+            if await self._stop_requested():
+                return
+            batch = todo[start : start + batch_size]
+            metas = await gather_limited([_safe(c) for c in batch], self.settings.scan_concurrency)
 
-        for cand, meta in zip(todo, metas):
-            self.stats.meta_read += 1
-            self.stats.bytes_read += meta.bytes_read
-            self.stats.requests += meta.requests
-            if meta.notes:
-                self.stats.errors.extend(f"{cand.rel}: {n}" for n in meta.notes[:2])
-            self._write_track(cand, meta)
-            cand.entry.state = "scanned"
-            cand.entry.last_scan_at = utcnow()
+            for cand, meta in zip(batch, metas):
+                self.stats.meta_read += 1
+                self.stats.bytes_read += meta.bytes_read
+                self.stats.requests += meta.requests
+                if meta.notes:
+                    self.stats.errors.extend(f"{cand.rel}: {n}" for n in meta.notes[:2])
+                self._write_track(cand, meta)
+                self._processed += 1
+                cand.entry.state = "scanned"
+                cand.entry.last_scan_at = utcnow()
 
-        if self.progress:
-            await self.progress(self._discovered, self._discovered, f"已读 {self.stats.meta_read} 首")
+            # 每批提交：释放写锁（进度走独立 session）、让曲目逐步可见
+            await self.session.commit()
+            if self.progress:
+                await self._push()
 
     def _write_track(self, cand: _Candidate, meta: AudioMeta) -> None:
         fp = fingerprint_of(cand.rel, cand.size, cand.mtime)
@@ -432,9 +522,10 @@ async def scan_library(
     library: Library,
     force: bool = False,
     progress: ProgressFn | None = None,
+    should_stop: StopFn | None = None,
 ) -> ScanStats:
     adapter = create_adapter(library)
     try:
-        return await Scanner(session, adapter, progress).run(library, force=force)
+        return await Scanner(session, adapter, progress, should_stop).run(library, force=force)
     finally:
         await adapter.close()
