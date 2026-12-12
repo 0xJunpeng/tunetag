@@ -1,0 +1,207 @@
+# TuneTag
+
+自托管的音乐元数据刮削站。**只改元数据，不动音频内容**——不下载音频、不转码、不移动文件。
+
+三个不会砍掉的能力：**多源候选并排 + 字段级混选**、**写入前快照 + 一键回滚**、
+**置信度分流（自动 / 人工队列 / 未找到）**。
+
+状态：**P4 打磨中**（P0～P3 已完成，WebDAV 真机 123pan 跑通）。
+
+---
+
+## 快速开始
+
+```bash
+cd tunetag
+docker compose up -d --build
+# 打开 http://localhost:8003
+```
+
+数据（SQLite、密钥、快照、配额、封面缓存）都落在 `./data`，只需备份这个目录。
+首次打开会让你添加资料库，然后「扫描 → 刮削本目录 → 自动应用高分」。
+
+镜像启动时会自动跑数据库迁移（`docker/entrypoint.sh`）：全新库由 Alembic 建表，
+老库（没有版本表的）会先 `stamp head` 打基线再增量升级，不需要手动干预。
+健康检查基于 `/api/health`，`docker compose ps` 能看到状态。
+
+**添加本地音乐库（Windows 路径怎么填）**
+
+服务跑在 Docker 里（Linux 容器），所以网页里要填**容器内的路径**，不是 Windows 的
+`W:\音频` —— 容器看不到 Windows 盘符。做法是先把 Windows 目录挂进容器：
+
+```yaml
+# docker-compose.yml 的 volumes 里加一行（注意用正斜杠 /，不要用反斜杠）
+volumes:
+  - ./data:/data
+  - "W:/音频:/music:ro"      # Windows 的 W:\音频 → 容器里的 /music
+  # 要写回标签就把 :ro 去掉；rclone/WinFsp 挂载的盘同样适用
+```
+
+改完执行 `docker compose up -d` 重建容器，然后网页「＋ 添加资料库」→ 本地目录 →
+绝对路径填 **`/music`**（容器内的路径）。之后正常扫描即可。
+
+如果挂的是多个盘或子目录，就多挂几条、各给不同的容器内路径：
+```yaml
+  - "W:/音频:/music/w:ro"
+  - "Z:/音乐:/music/z:ro"
+```
+网页里分别添加两个本地库，路径填 `/music/w` 和 `/music/z`。
+
+> 只有**不用 Docker、直接在 Windows 上跑 Python 服务**时，才填原生路径如 `W:\音频`
+> （反斜杠在代码里会自动转成 `/`）。Docker 场景一律填容器内路径。
+
+**macOS / Linux 宿主机**同理：把 `/Volumes/music` 挂到 `/music`，网页里填 `/music`。
+
+**权限**：容器以 uid 10001 运行，若 `./data` 不可写会启动失败，执行
+`sudo chown -R 10001:10001 ./data` 一次即可。
+
+**日常体积限制**（每日写回配额 / 封面大小 / 远程读取预算）已改成网页里可调：
+打开「总览 → 体积限制」，填 0 = 不限，改完立即生效。
+
+### 本地开发
+
+```bash
+python3 -m venv ../.venv && ../.venv/bin/pip install -r backend/requirements.txt
+
+# 后端
+cd backend
+TUNETAG_DATA_DIR=../data ../../.venv/bin/python -m alembic upgrade head
+TUNETAG_DATA_DIR=../data ../../.venv/bin/python -m uvicorn app.main:app --reload --port 8003
+
+# 前端（另一个终端，代理到 8003）
+cd web && npm install && npm run dev
+```
+
+想不开浏览器先扫一遍：
+
+```bash
+cd backend
+export TUNETAG_DATA_DIR=../data
+../../.venv/bin/python -m app.cli init
+../../.venv/bin/python -m app.cli add-local /path/to/music --name 本地库
+../../.venv/bin/python -m app.cli add-webdav https://webdav.example.com/dav/ --name 网盘
+../../.venv/bin/python -m app.cli scan 1
+../../.venv/bin/python -m app.cli scrape 1 --limit 30
+../../.venv/bin/python -m app.cli stats
+../../.venv/bin/python -m app.cli job          # 任务列表
+../../.venv/bin/python -m app.cli job 6 --do pause
+../../.venv/bin/python -m app.cli job 6 --do retry
+```
+
+---
+
+## 现在能做什么
+
+**存储**：本地目录、WebDAV（123pan / Alist / 群晖 / Nextcloud），能力探测决定可写性。
+rclone 挂载盘按本地目录处理。
+
+**扫描**：目录级增量（mtime 未变整棵跳过）、指纹去重、软删除、移动识别。
+123pan 真机 422 首 / 46 GiB：首扫 112 秒，增量 0.76 秒。
+
+**刮削**：网易云、QQ 音乐为华语主力；Spotify 提供 ISRC 与欧美元数据；
+汽水走自建代理（官方接口需动态签名，默认关闭）。四源各自限速、并发搜索、
+每个源补 top-3 详情后再精排。加权打分 + 版本惩罚 + 跨源共识 + 0.86 / 0.60 分流。
+
+**混选**：字段级 `source_priority[field][lang]`——中文曲的专辑优先 QQ、ISRC 优先
+Spotify、歌词优先网易云；只有分数贴近第一名的候选能参与混选，ISRC / 音轨号
+禁止从低分候选兜底，防止串歌。歌词和音轨号固定取第一名，不跨版本拼接。
+
+**写入**：ID3v2.3/2.4、Vorbis、MP4、APEv2；内嵌封面 + `cover.jpg` + `.lrc`。
+写完立即回读校验（字段 + 时长 ±1 s + `audio_hash` 不变），失败自动还原。
+每日上传配额默认 20 GiB（`data/quota.json`）。
+
+**回滚**：每条写入记录都是完整快照；回滚时连 `.lrc` 和 `cover.jpg` 一起还原/删除。
+
+**批量**：扫描/刮削/写入/回滚都走 DB 任务队列 + SSE 进度；逐条 `job_item` 状态，
+支持暂停、继续、取消、只重试失败项、进程重启自动断点续跑。
+
+**总览**：统计、写入历史归组与 CSV 导出、运行参数、数据库快照下载。
+
+---
+
+## 音源凭据怎么填
+
+| 源 | 凭据 | 获取方式 |
+|---|---|---|
+| 网易云 | Cookie（可选） | 浏览器登录 music.163.com，从开发者工具复制 `MUSIC_U=...`；匿名也能搜，cookie 主要为了高清封面和降风控 |
+| QQ 音乐 | Cookie（可选） | y.qq.com 登录后的完整 cookie；匿名也能用 |
+| Spotify | Client ID + Client Secret | developer.spotify.com 建应用 → 选 Client Credentials 流；**搜索只取前 10 条，无歌词** |
+| 汽水音乐 | 代理根地址 | 官方接口返回空 body（需动态签名），自建/社区代理填 `http://127.0.0.1:3000`；默认关闭 |
+
+凭据 AES-GCM 加密后存在 `data/tunetag.db`，界面只显示"已配置哪些键"，不回显原文。
+
+---
+
+## 接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | 存活、DB、数据目录可写、worker 当前任务 |
+| GET | `/api/libraries` | 资料库（能力、曲目数） |
+| POST | `/api/libraries` | 新增并同步做能力探测 |
+| POST | `/api/libraries/{id}/scan?force=` | 扫描，返回 `job_id` |
+| GET | `/api/libraries/{id}/tree?depth=` | 目录树 + 每层状态汇总 |
+| GET | `/api/tracks?library_id=&dir=&bucket=&page=` | 曲目分页，`bucket=auto/review/not_found` |
+| GET | `/api/tracks/{id}` | 详情：当前标签、建议值、候选、写入历史、配额、阈值 |
+| POST | `/api/tracks/{id}/refresh-tags` | 从文件重读标签（Range，不下载） |
+| POST | `/api/tracks/batch-scrape` | 批量刮削 |
+| POST | `/api/tracks/batch-apply` | 批量写入；不传 `items` 时按 `min_confidence` 无人值守 |
+| POST | `/api/tracks/{id}/apply` | `mode=preview` 同步算 diff；`mode=write` 入队 |
+| POST | `/api/tracks/{id}/rollback` | 按 `log_id` 回滚 |
+| GET | `/api/jobs`、`/api/jobs/{id}/items` | 任务与逐条状态 |
+| POST | `/api/jobs/{id}/pause\|resume\|cancel\|retry` | 任务控制 |
+| GET | `/api/jobs/{id}/events` | SSE 进度 |
+| GET | `/api/sources`、`PUT /api/sources/{name}` | 四源开关、优先级、QPS、凭据 |
+| GET/PUT/DELETE | `/api/sources/priority` | 字段级来源优先级 |
+| GET | `/api/sources/config/effective` | 生效的匹配/写入参数 |
+| GET | `/api/sources/quota` | 今日上传配额 |
+| GET | `/api/logs`、`/api/logs/export.csv` | 写入历史归组、CSV 导出 |
+| GET | `/api/backup`、`/api/backup/info` | 数据库一致性快照 |
+
+交互式文档：`/api/docs`。
+
+---
+
+## 备份
+
+界面「总览 → 下载数据库快照」走 SQLite 在线备份 API，WAL 下也是一致快照。
+**务必同时保存 `data/secret.key`**，否则已配置的凭据解不开。
+
+---
+
+## 常见问题
+
+**扫完是 0 首？** 先看资料库是否显示曲目数；若目录树有节点但曲目为 0，多半是标签解析失败，
+点「扫描」时勾选 force 重读一次。rclone 挂载盘按「本地目录」添加，不要按 WebDAV 添加。
+
+**为什么有些曲目标题还是文件名？** 看该曲的置信度：0.60 以下进了「未找到」，说明四源都没给出
+可信候选；0.60~0.86 进「待确认」，需要人工在详情页逐字段选。批量自动写入只碰 ≥0.86 的。
+
+**点了写入没反应？** 检查资料库是不是只读（能力探测里没有 PUT/MOVE）。只读库只能扫描刮削。
+有写权限时写入走后台任务，页面上方会出现进度条，关掉页面也不会停。
+
+**任务停在某个百分比不动？** 可能有人暂停了，点任务条上的「继续」。进程被重启也没关系——
+任务条目落在数据库里，重启后自动从下一条续跑。
+
+**歌词串到别的版本？** 歌词和音轨号固定取第一名候选，不跨候选混选。如果仍不对，说明第一名
+本身就是别的版本，去详情页手选后单曲写入。
+
+**上传太慢？** 默认每日 20 GiB 上限，先去「总览」看今日已用。300 MB 的 WAV 整文件上传约
+4 分钟/首，属于网盘限制，不是卡死。
+
+**汽水为什么说要代理？** 官方接口返回的 JSON 是空的（需要运行时签名参数），无法稳定直连。
+填一个自建代理地址即可；不填就保持关闭，不影响其他三个源。
+
+**换机器后凭据全失效？** `data/secret.key` 没一起拷。AES-GCM 密钥变了，旧密文解不开——
+需要重新在「音源设置」里粘贴一次。
+
+---
+
+## 已知边界
+
+- 只读库只能扫描和刮削，写回/回滚按钮会禁用；可导出写入历史人工处理。
+- Spotify 无歌词、无曲目流派；汽水需自建代理。
+- 不下载音频、不做播放/串流、不重命名整理目录、不做多用户权限。
+- 每日上传上限 20 GiB（`TUNETAG_WRITE_DAILY_QUOTA_GIB`），防止上行被打满。
+
+更多设计决策与踩坑记录见 `../音乐刮削站-开发计划.md`。

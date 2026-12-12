@@ -1,0 +1,48 @@
+# ==========================================================================
+# TuneTag — GitHub 开源忽略清单
+# 原则：运行时数据 / 凭据 / 依赖 / 构建产物一律不入库。
+# ==========================================================================
+
+# ---- 运行时数据（最高优先级：含 WebDAV 凭据加密后的值、音乐库索引、密钥、封面快照）----
+tunetag/data/
+tunetag/backend/data/
+data/
+*.db
+*.db-shm
+*.db-wal
+secret.key
+quota.json
+
+# ---- Python ----
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+*.egg-info/
+
+# ---- Node / 前端构建产物 ----
+node_modules/
+tunetag/web/dist/
+tunetag/web/node_modules/
+*.tsbuildinfo
+
+# ---- 历史验证/内部材料（不属于开源代码）----
+p0/
+reports/
+tunetag/p0/
+tunetag/reports/
+清理备份_*.tar.gz
+音乐刮削站-开发计划.md
+*.log
+.DS_Store
+.idea/
+.vscode/
+
+# ---- WorkBuddy 本地记忆/会话数据（含个人环境信息）----
+.workbuddy/
+
+# ---- 隐私提醒 ----
+# 代码注释和 README 中出现 123pan / W:\ 等只是技术说明，不含凭据。
+# 真正敏感的是 data/ 里加密后的 WebDAV 密码与 secret.key（已排除）。

@@ -1,0 +1,36 @@
+services:
+  tunetag:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: tunetag:latest
+    container_name: tunetag
+    restart: unless-stopped
+    ports:
+      # 默认 8003；和 music-tag-web(8002) 不冲突
+      - "8003:8003"
+    volumes:
+      # SQLite / 密钥 / 快照 / 配额 / 封面缓存都在这里，备份只需这个目录
+      - ./data:/data
+      # 本地音乐库（可选）：挂进来后在网页里添加「本地目录」库，路径填 /music
+      # 只读即可；要写回标签就改成 :rw
+      # - /path/to/music:/music:ro
+    environment:
+      TUNETAG_DATA_DIR: /data
+      # 留空则首次启动在 /data/secret.key 生成；跨机器迁移请显式设置，
+      # 否则已加密的 WebDAV / AList / 云盘凭据解不开
+      # TUNETAG_SECRET: "换成你自己的长口令"
+      TUNETAG_HOST: "0.0.0.0"
+      TUNETAG_PORT: "8003"
+      TUNETAG_SCAN_CONCURRENCY: "8"
+      TUNETAG_MISSING_ROUNDS: "3"
+      # 日常体积限制已移到网页「总览 → 体积限制」，不再用环境变量
+    healthcheck:
+      # 与 Dockerfile 的 HEALTHCHECK 一致；用 Python 标准库，不依赖额外系统包
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8003/api/health', timeout=4).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    # 容器以 uid 10001 运行；宿主机 ./data 需要可写
+    # 如遇权限问题：sudo chown -R 10001:10001 ./data

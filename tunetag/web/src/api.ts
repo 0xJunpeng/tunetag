@@ -1,0 +1,377 @@
+export type Library = {
+  id: number
+  name: string
+  kind: 'local' | 'webdav'
+  root: string
+  writable: boolean
+  capabilities: string[]
+  notes: string[]
+  track_count: number
+  dir_count: number
+  last_scan_at: string | null
+}
+
+export type TreeNode = {
+  rel_path: string
+  name: string
+  kind: 'folder' | 'audio' | 'image'
+  size: number
+  mtime: number | null
+  audio_count: number
+  status_counts: Record<string, number>
+  format: string | null
+  duration: number | null
+  bitrate: number | null
+  audio_hash: string | null
+  children: TreeNode[]
+}
+
+export type Track = {
+  id: number
+  library_id: number
+  rel_path: string
+  name: string
+  format: string | null
+  duration: number | null
+  bitrate: number | null
+  sample_rate: number | null
+  channels: number | null
+  size: number | null
+  status: string
+  confidence: number | null
+  audio_hash: string | null
+  audio_hash_bytes: number | null
+  match_by: string | null
+}
+
+export type TrackPage = {
+  total: number
+  page: number
+  page_size: number
+  items: Track[]
+}
+
+export type Job = {
+  id: number
+  kind: string
+  library_id: number | null
+  status: 'pending' | 'running' | 'paused' | 'success' | 'failed' | 'cancelled'
+  total: number
+  done: number
+  message: string | null
+  error_code: string | null
+  error_msg: string | null
+  counts?: Record<string, number>
+  options?: Record<string, unknown>
+}
+
+export type JobItem = {
+  id: number
+  track_id: number | null
+  rel_path: string | null
+  status: string
+  attempts: number
+  error_code: string | null
+  error_msg: string | null
+  score?: number | null
+  bucket?: string | null
+  fields?: string[]
+}
+
+export type Stats = {
+  libraries: number
+  tracks: number
+  size_bytes: number
+  duration_seconds: number
+  by_status: Record<string, number>
+  by_format: Record<string, number>
+  audio_hash_coverage: number
+  last_scan_at: string | null
+  scrape?: {
+    auto: number
+    review: number
+    not_found: number
+    scraped: number
+    coverage: number
+    thresholds: { auto: number; review: number }
+  }
+  quota?: { used: number; limit: number; remaining: number; date: string; unlimited?: boolean }
+}
+
+export type CandidateRow = {
+  source: string
+  source_id: string
+  title: string
+  artists: string[]
+  album: string | null
+  album_artist: string | null
+  duration: number | null
+  track_no: number | null
+  track_total: number | null
+  disc_no: number | null
+  year: number | null
+  genre: string | null
+  composer: string | null
+  isrc: string | null
+  cover_url: string | null
+  lyrics: string | null
+  has_lyrics?: boolean
+  score: number
+  field_origin?: Record<string, string>
+  explain?: Record<string, unknown>
+}
+
+export type FieldValue = { value: string | null; origin: string; confidence: number | null }
+
+export type TrackDetail = {
+  id: number
+  library_id: number
+  rel_path: string
+  name: string
+  format: string | null
+  duration: number | null
+  bitrate: number | null
+  sample_rate: number | null
+  channels: number | null
+  size: number | null
+  status: string
+  confidence: number | null
+  audio_hash: string | null
+  audio_hash_bytes: number | null
+  match_by: string | null
+  updated_at: string | null
+  tags: Record<string, FieldValue>
+  suggest: {
+    top_score: number
+    bucket: 'auto' | 'review' | 'not_found'
+    fields: Record<string, FieldValue>
+  }
+  scrape_job_id: number | null
+  scraped_at: string | null
+  candidates: CandidateRow[]
+  logs: {
+    id: number
+    mode: string
+    ok: boolean
+    created_at: string | null
+    before: Record<string, unknown>
+    after: Record<string, unknown>
+  }[]
+  library: { id: number | null; writable: boolean; kind: string | null }
+  quota: { used: number; limit: number; remaining: number; date: string }
+  thresholds: { auto: number; review: number }
+}
+
+export type CredentialField = {
+  name: string
+  label: string
+  secret?: boolean
+  placeholder?: string
+  help?: string
+}
+
+export type SourceInfo = {
+  name: string
+  label: string
+  capabilities: string[]
+  enabled: boolean
+  priority: number
+  rate_limit: number
+  has_credentials: boolean
+  credential_fields: CredentialField[]
+  credential_names: string[]
+}
+
+export type PriorityMatrix = {
+  sources: string[]
+  fields: Record<string, Record<'zh' | 'other', string[]>>
+}
+
+export type PriorityPayload = {
+  matrix: PriorityMatrix
+  custom: boolean
+}
+
+export type LogGroup = {
+  track_id: number
+  rel_path: string | null
+  date: string
+  total: number
+  succeeded: number
+  failed: number
+  last_id: number
+  last_mode: string
+  last_at: string | null
+}
+
+export type BackupInfo = {
+  db: string
+  db_bytes: number
+  secret_key: string
+  has_secret: boolean
+  hint: string
+}
+
+export type LimitItem = {
+  name: string
+  label: string
+  unit: string
+  description: string
+  default: number
+  value: number
+}
+
+export type EffectiveConfig = {
+  match: Record<string, number | string | boolean>
+  write: Record<string, number | string | boolean>
+  sources: SourceInfo[]
+}
+
+export type ApplyResult = {
+  ok: boolean
+  mode: string
+  log_id: number | null
+  error_code: string | null
+  error_msg: string | null
+  changed: Record<string, { before: string | null; after: string | null }>
+  cover_changed: boolean
+  bytes_uploaded: number
+  elapsed: number
+  verify: Record<string, unknown>
+}
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(path, {
+    headers: { 'Content-Type': 'application/json' },
+    ...init,
+  })
+  if (!resp.ok) {
+    let message = `${resp.status} ${resp.statusText}`
+    try {
+      const body = await resp.json()
+      message = body?.detail?.message ?? body?.detail ?? message
+    } catch {
+      /* 非 JSON 错误体，保留状态码 */
+    }
+    throw new Error(message)
+  }
+  if (resp.status === 204) return undefined as T
+  return resp.json() as Promise<T>
+}
+
+const post = <T,>(path: string, body?: unknown) =>
+  req<T>(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) })
+
+export const api = {
+  libraries: () => req<Library[]>('/api/libraries'),  createLibrary: (payload: Record<string, unknown>) => post<Library>('/api/libraries', payload),
+  deleteLibrary: (id: number) => req<void>(`/api/libraries/${id}`, { method: 'DELETE' }),
+  tree: (id: number, depth = 3) => req<TreeNode>(`/api/libraries/${id}/tree?depth=${depth}`),
+  scan: (id: number, force = false) => post<{ job_id: number; status: string }>(`/api/libraries/${id}/scan?force=${force}`),
+  tracks: (params: Record<string, string | number | undefined>) => {
+    const qs = new URLSearchParams()
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== '') qs.set(k, String(v))
+    })
+    return req<TrackPage>(`/api/tracks?${qs.toString()}`)
+  },
+  track: (id: number) => req<TrackDetail>(`/api/tracks/${id}`),
+  fields: () => req<{ fields: { name: string; label: string }[] }>('/api/tracks/fields'),
+  scrape: (id: number, refresh = false, sources?: string[]) =>
+    post<{ job_id: number; status: string }>(
+      `/api/tracks/${id}/scrape?refresh=${refresh}${sources?.length ? `&sources=${sources.join(',')}` : ''}`,
+    ),
+  batchScrape: (payload: Record<string, unknown>) => post<{ job_id: number; status: string }>('/api/tracks/batch-scrape', payload),
+  refreshTags: (id: number) => post<{ ok: boolean; message?: string; tags: Record<string, string> }>(`/api/tracks/${id}/refresh-tags`),
+  preview: (id: number, payload: Record<string, unknown>) => post<ApplyResult>(`/api/tracks/${id}/apply`, { ...payload, mode: 'preview' }),
+  apply: (id: number, payload: Record<string, unknown>) => post<{ job_id: number; status: string }>(`/api/tracks/${id}/apply`, { ...payload, mode: 'write' }),
+  rollback: (id: number, logId: number) => post<{ job_id: number }>(`/api/tracks/${id}/rollback`, { log_id: logId }),
+  batchApply: (payload: Record<string, unknown>) => post<{ job_id: number | null; count: number; message?: string }>('/api/tracks/batch-apply', payload),
+  sources: () => req<{ items: SourceInfo[] }>('/api/sources'),
+  updateSource: (name: string, payload: Record<string, unknown>) =>
+    req<SourceInfo>(`/api/sources/${name}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  testSource: (name: string) => post<{ ok: boolean; message: string; sample?: unknown }>(`/api/sources/${name}/test`),
+  priority: () => req<PriorityPayload>('/api/sources/priority'),
+  savePriority: (fields: PriorityMatrix['fields']) =>
+    req<PriorityPayload>('/api/sources/priority', { method: 'PUT', body: JSON.stringify({ fields }) }),
+  resetPriority: () => req<PriorityPayload>('/api/sources/priority', { method: 'DELETE' }),
+  job: (id: number) => req<Job>(`/api/jobs/${id}`),
+  jobs: (active = false) => req<Job[]>(`/api/jobs?active=${active}`),
+  jobItems: (id: number, status?: string) =>
+    req<JobItem[]>(`/api/jobs/${id}/items${status ? `?status=${status}` : ''}`),
+  pauseJob: (id: number) => post<Job>(`/api/jobs/${id}/pause`),
+  resumeJob: (id: number) => post<Job>(`/api/jobs/${id}/resume`),
+  cancelJob: (id: number) => post<Job>(`/api/jobs/${id}/cancel`),
+  retryJob: (id: number, onlyFailed = true) =>
+    post<Job>(`/api/jobs/${id}/retry?only_failed=${onlyFailed}`),
+  stats: () => req<Stats>('/api/stats'),
+  logs: (days = 30) => req<{ groups: LogGroup[]; total: number }>(`/api/logs?days=${days}`),
+  log: (id: number) => req<{ id: number; rel_path: string | null; ok: boolean; before: Record<string, unknown>; after: Record<string, unknown> }>(`/api/logs/${id}`),
+  backupInfo: () => req<BackupInfo>('/api/backup/info'),
+  effectiveConfig: () => req<EffectiveConfig>('/api/sources/config/effective'),
+  limits: () => req<{ items: LimitItem[] }>('/api/settings/limits'),
+  saveLimits: (values: Record<string, number>) =>
+    req<{ items: LimitItem[] }>('/api/settings/limits', {
+      method: 'PUT',
+      body: JSON.stringify({ values }),
+    }),
+  /** 文件里当前内嵌的封面。bust 用来在写入后绕过浏览器缓存。 */
+  coverUrl: (id: number, bust?: number | string) => `/api/tracks/${id}/cover${bust ? `?v=${bust}` : ''}`,
+  /** 上传一张本地图片作为封面，返回令牌，写回时随 apply 提交 cover_upload。 */
+  uploadCover: async (id: number, file: File): Promise<{ token: string; mime: string; url: string }> => {
+    const body = new FormData()
+    body.append('file', file)
+    // 不要设 Content-Type，交给浏览器带 boundary
+    const resp = await fetch(`/api/tracks/${id}/cover`, { method: 'POST', body })
+    if (!resp.ok) {
+      let message = `${resp.status} ${resp.statusText}`
+      try {
+        const data = await resp.json()
+        message = data?.detail?.message ?? data?.detail ?? message
+      } catch {
+        /* 非 JSON 错误体 */
+      }
+      throw new Error(message)
+    }
+    return resp.json()
+  },
+}
+
+/** 用 EventSource 订阅任务进度：比轮询省事，断线浏览器会自己重连。 */
+export function watchJob(jobId: number, onUpdate: (job: Job) => void, onDone?: (job: Job) => void) {
+  const es = new EventSource(`/api/jobs/${jobId}/events`)
+  es.onmessage = (ev) => {
+    const job = JSON.parse(ev.data) as Job
+    onUpdate(job)
+    if (['success', 'failed', 'cancelled'].includes(job.status)) {
+      es.close()
+      onDone?.(job)
+    }
+  }
+  es.onerror = () => es.close()
+  return () => es.close()
+}
+
+export function fmtSize(bytes: number | null | undefined): string {
+  if (!bytes) return '—'
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
+  let value = bytes
+  let i = 0
+  while (value >= 1024 && i < units.length - 1) {
+    value /= 1024
+    i++
+  }
+  return `${value.toFixed(value >= 100 || i === 0 ? 0 : 1)} ${units[i]}`
+}
+
+export function fmtDuration(seconds: number | null | undefined): string {
+  if (!seconds) return '—'
+  const total = Math.round(seconds)
+  const m = Math.floor(total / 60)
+  const s = total % 60
+  return `${m}:${String(s).padStart(2, '0')}`
+}
+
+export function fmtPct(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '—'
+  return `${Math.round(value * 100)}%`
+}

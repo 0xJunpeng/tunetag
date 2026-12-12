@@ -1,0 +1,27 @@
+# 依赖与构建产物
+node_modules/
+web/dist/
+.npm-cache/
+
+# 运行时数据（SQLite + 密钥 + 缓存）
+data/
+*.db
+*.db-wal
+*.db-shm
+secret.key
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest-tmp/
+.pytest_cache/
+
+# P0 现场产物
+p0/.work/
+p0/fixtures/
+p0/reports/
+reports/
+
+.DS_Store
+*.tsbuildinfo

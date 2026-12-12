@@ -1,0 +1,19 @@
+# 构建上下文瘦身：数据、报告、测试样本都不要进镜像
+data/
+reports/
+p0/
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
+**/.mypy_cache/
+**/.venv/
+web/node_modules/
+web/dist/
+web/.npm-cache/
+backend/.env
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+
+# docker/entrypoint.sh 需要进镜像，不要忽略
