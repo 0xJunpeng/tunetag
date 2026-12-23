@@ -61,7 +61,16 @@ function scoreColor(score: number, thresholds: { auto: number; review: number })
 
 export function TrackDetail({ trackId, onClose, onJob, source }: { trackId: number; onClose: () => void; onJob?: (jobId: number) => void; source?: string }) {
   const qc = useQueryClient()
-  const detail = useQuery({ queryKey: ['track', trackId], queryFn: () => api.track(trackId) })
+  // 打开曲目即补齐信息：扫描只落技术元数据，文本标签与刮削候选都要再跑一次才有。
+  // 旧行为要手动点「重新刮削」，这里按曲目自动触发一次，结果出来自动刷新本面板。
+  const [autoWaiting, setAutoWaiting] = useState(false)
+  const autoTried = useRef<number | null>(null)
+  const detail = useQuery({
+    queryKey: ['track', trackId],
+    queryFn: () => api.track(trackId),
+    // 自动刮削期间跟着任务的落库节奏刷新，结果一出来就显示，不用手动点「重新刮削」
+    refetchInterval: autoWaiting ? 1500 : false,
+  })
   // 左栏（音乐信息）的当前编辑值。空 choice = 展示文件现有标签，未做任何改动。
   const [choice, setChoice] = useState<Record<string, Choice>>({})
   // 封面按「具体候选」记，不按源记：同一源可能有多条候选，按源高亮会把它们全部点亮。
@@ -84,6 +93,39 @@ export function TrackDetail({ trackId, onClose, onJob, source }: { trackId: numb
 
   const d = detail.data
   const coverKeyOf = (c?: CandidateRow | null) => (c ? `${c.source}:${c.source_id}` : null)
+
+  const autoScrape = useMutation({
+    mutationFn: () => api.scrape(trackId, false, source ? [source] : undefined),
+    onSuccess: (res) => { setAutoWaiting(true); onJob?.(res.job_id) },
+    onError: (e: Error) => setMessage(`自动刮削没排上：${e.message}`),
+  })
+  // 不需要刮削、但左栏连文件自带标签都没有时，轻量补一次（不查音源）
+  const autoRefresh = useMutation({
+    mutationFn: () => api.refreshTags(trackId),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['track', trackId] }),
+  })
+
+  const autoCandidateCount = d?.candidates.length ?? 0
+  const autoTagCount = Object.keys(d?.tags ?? {}).length
+
+  // 每首曲目每次打开面板最多自动补一次，避免失败时反复打音源 / 反复排队任务
+  useEffect(() => {
+    if (!d || autoTried.current === d.id) return
+    autoTried.current = d.id
+    if (!autoCandidateCount && !d.scrape_job_id) autoScrape.mutate()
+    else if (!autoTagCount) autoRefresh.mutate()
+  }, [d?.id, autoCandidateCount, autoTagCount, d?.scrape_job_id])
+
+  useEffect(() => {
+    if (autoWaiting && autoCandidateCount) setAutoWaiting(false)
+  }, [autoWaiting, autoCandidateCount])
+
+  // 任务失败 / 被取消 / 排队太久也要停掉轮询，不能一直空转
+  useEffect(() => {
+    if (!autoWaiting) return
+    const timer = setTimeout(() => setAutoWaiting(false), 120000)
+    return () => clearTimeout(timer)
+  }, [autoWaiting])
 
   // 切到新曲目时重置整栏编辑状态。左栏初始 = 文件现有标签，推荐值放在右栏显式填入。
   useEffect(() => {
@@ -305,7 +347,9 @@ export function TrackDetail({ trackId, onClose, onJob, source }: { trackId: numb
         </div>
         <div className="detail-actions">
           <button className="ghost" onClick={() => doRefreshTags.mutate()} disabled={doRefreshTags.isPending}>重读标签</button>
-          <button onClick={() => doScrape.mutate(false)} disabled={doScrape.isPending}>{doScrape.isPending ? '刮削中…' : '重新刮削'}</button>
+          <button onClick={() => doScrape.mutate(false)} disabled={doScrape.isPending || autoWaiting}>
+            {doScrape.isPending || autoWaiting ? '刮削中…' : '重新刮削'}
+          </button>
           <button className="ghost" onClick={onClose}>关闭</button>
         </div>
       </div>
@@ -501,8 +545,8 @@ export function TrackDetail({ trackId, onClose, onJob, source }: { trackId: numb
               </div>
             ) : (
               <div className="score-bar">
-                <span>还没有候选。</span>
-                <button className="ghost" onClick={() => doScrape.mutate(true)} disabled={doScrape.isPending}>按文件名刮削</button>
+                <span>{autoWaiting ? '正在自动刮削，结果会自己出现…' : '还没有候选。'}</span>
+                <button className="ghost" onClick={() => doScrape.mutate(true)} disabled={doScrape.isPending || autoWaiting}>按文件名刮削</button>
               </div>
             )}
 
@@ -561,7 +605,13 @@ export function TrackDetail({ trackId, onClose, onJob, source }: { trackId: numb
                 </div>
               )
             })}
-            {!sources.length && <div className="hint" style={{ padding: 16 }}>没有刮削候选，点上方「重新刮削」。</div>}
+            {!sources.length && (
+              <div className="hint" style={{ padding: 16 }}>
+                {autoWaiting
+                  ? '正在自动刮削：会从文件读取现有标签并匹配各音源，稍候自动显示，不用点「重新刮削」。'
+                  : '没有刮削候选，点上方「重新刮削」或「按文件名刮削」。'}
+              </div>
+            )}
           </div>
         </section>
       </div>

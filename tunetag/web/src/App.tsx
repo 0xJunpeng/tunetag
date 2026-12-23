@@ -588,6 +588,7 @@ function JobBanner({ job, onChange, onClose }: { job: Job; onChange: (j: Job) =>
   const counts = job.counts ?? {}
   const failedCount = counts.failed ?? 0
   const pct = job.total ? Math.min(100, Math.round((job.done / job.total) * 100)) : 0
+  const listing = jobListing(job)
   const msg = job.status === 'failed' ? job.error_msg : job.message ?? JOB_STATUS[job.status] ?? job.status
   const elapsed = active ? jobElapsed(job) : null
   return (
@@ -597,10 +598,12 @@ function JobBanner({ job, onChange, onClose }: { job: Job; onChange: (j: Job) =>
         <span><b>{JOB_KIND[job.kind] ?? job.kind}</b> 任务 #{job.id}</span>
         {active && <span className="live-dot" title="后台任务实时运行中，进度每秒刷新" />}
         <span className="banner-msg" title={msg ?? ''}>{msg}</span>
-        <div className={`progress ${active ? 'running' : ''} ${job.total ? '' : 'indeterminate'}`}>
-          <i style={{ width: job.total ? `${pct}%` : '30%' }} />
+        <div className={`progress ${active ? 'running' : ''} ${job.total && !listing ? '' : 'indeterminate'}`}>
+          <i style={{ width: job.total && !listing ? `${pct}%` : '30%' }} />
         </div>
-        <span className="num">{job.total ? `${pct}% · ${job.done}/${job.total}` : '正在列目录…'}</span>
+        <span className="num">
+          {listing ? `列目录中 · 已发现 ${job.done} 首` : job.total ? `${pct}% · ${job.done}/${job.total}` : '正在列目录…'}
+        </span>
         {elapsed && <span className="count-chip">用时 {elapsed}</span>}
         <span className="count-chip ok">{counts.success ?? 0} 成功</span>
         {!!failedCount && <span className="count-chip bad">{failedCount} 失败</span>}
@@ -729,6 +732,12 @@ function History({ onClose, onJob }: { onClose: () => void; onJob: (j: Job) => v
   )
 }
 
+/** 扫描列目录阶段 done == total 只是「这一层处理完了」，不能显示 100%，
+ *  否则慢网盘上又变回用户说的「4/4 就不动」。 */
+function jobListing(job: Job): boolean {
+  return job.kind === 'scan' && ACTIVE_STATUS.includes(job.status) && (job.message ?? '').includes('正在列目录')
+}
+
 type JobAction = 'pause' | 'resume' | 'cancel' | 'retry'
 
 function JobCard({
@@ -740,6 +749,7 @@ function JobCard({
   busy: boolean
 }) {
   const active = ACTIVE_STATUS.includes(job.status)
+  const listing = jobListing(job)
   const pct = job.total ? Math.min(100, Math.round((job.done / job.total) * 100)) : 0
   const failed = job.counts?.failed ?? 0
   return (
@@ -747,13 +757,13 @@ function JobCard({
       <div className="job-card-head">
         <span className={`job-state ${job.status}`}>{JOB_STATUS[job.status] ?? job.status}</span>
         <b>{JOB_KIND[job.kind] ?? job.kind} #{job.id}</b>
-        <span className="mono">{job.done}/{job.total}</span>
+        <span className="mono">{listing ? '列目录中' : `${job.done}/${job.total}`}</span>
         {jobElapsed(job) && <span className="hint">用时 {jobElapsed(job)}</span>}
         <div className="spacer" />
         <button className="ghost mini-btn" onClick={() => onPick(job)}>显示进度条</button>
       </div>
-      <div className={`progress ${active ? 'running' : ''} ${job.total ? '' : 'indeterminate'}`}>
-        <i style={{ width: job.total ? `${pct}%` : '30%' }} />
+      <div className={`progress ${active ? 'running' : ''} ${job.total && !listing ? '' : 'indeterminate'}`}>
+        <i style={{ width: job.total && !listing ? `${pct}%` : '30%' }} />
       </div>
       <div className="hint job-card-msg" title={job.message ?? ''}>{job.message ?? '—'}</div>
       <div className="job-card-actions">
@@ -861,17 +871,25 @@ export default function App() {
   const [batchSideCover, setBatchSideCover] = useState(false)
   const [theme, toggleTheme] = useTheme()
 
-  const libraries = useQuery({ queryKey: ['libraries'], queryFn: api.libraries })
-  const stats = useQuery({ queryKey: ['stats'], queryFn: api.stats })
-  const sourceOptions = useQuery({ queryKey: ['sources'], queryFn: api.sources })
   // 顶栏徽标 + 刷新恢复：服务端才是任务状态的唯一真相
   const currentJobs = useQuery({
     queryKey: ['current-jobs'],
     queryFn: api.currentJobs,
     refetchInterval: 5000,
   })
-  const libs = libraries.data ?? []
   const activeJobs = currentJobs.data?.active ?? []
+  // 扫描/刮削/写入在后端都是分批提交、数据逐步可见的。旧行为只在任务 success
+  // 时 invalidate 一次，用户看到的就是「扫描完才一次性蹦出来」。有活跃任务时
+  // 让列表、目录树、统计跟着后端节奏一起长出来。
+  const liveRefresh = activeJobs.length > 0 || !!(job && ACTIVE_STATUS.includes(job.status))
+  const libraries = useQuery({
+    queryKey: ['libraries'],
+    queryFn: api.libraries,
+    refetchInterval: liveRefresh ? 2000 : false,
+  })
+  const stats = useQuery({ queryKey: ['stats'], queryFn: api.stats, refetchInterval: liveRefresh ? 2000 : false })
+  const sourceOptions = useQuery({ queryKey: ['sources'], queryFn: api.sources })
+  const libs = libraries.data ?? []
 
   useEffect(() => {
     if (libraryId === null && libs.length) setLibraryId(libs[0].id)
@@ -890,12 +908,14 @@ export default function App() {
     queryKey: ['tree', libraryId],
     queryFn: () => api.tree(libraryId!),
     enabled: libraryId !== null,
+    refetchInterval: liveRefresh ? 2000 : false,
   })
   const tracks = useQuery({
     queryKey: ['tracks', libraryId, selectedDir, bucket],
     queryFn: () =>
       api.tracks({ library_id: libraryId!, dir: selectedDir || undefined, bucket: bucket || undefined, page_size: 200 }),
     enabled: libraryId !== null,
+    refetchInterval: liveRefresh ? 2000 : false,
   })
 
   // 刷新页面 / 切资料库 / 关掉进度条之后，把服务端仍在跑的任务找回来
@@ -1001,7 +1021,7 @@ export default function App() {
 
   // paused 也算"占用"：一个任务还没处理完，别让用户再叠一个上去。
   // 以服务端的活跃任务为准——用户关掉进度条后本地 job 是 null，但后台还在跑。
-  const running = activeJobs.length > 0 || !!(job && ACTIVE_STATUS.includes(job.status))
+  const running = liveRefresh
   const items = tracks.data?.items ?? []
   const scrape = stats.data?.scrape
 
@@ -1169,6 +1189,13 @@ export default function App() {
               onChange={setJob}
               onClose={() => { dismissedJob.current = job.id; setJob(null) }}
             />
+          )}
+
+          {liveRefresh && (
+            <div className="live-tip">
+              <span className="live-dot" />
+              任务进行中，曲目、目录和统计会陆续出现，不用等扫描结束
+            </div>
           )}
 
           <div className="table-wrap">

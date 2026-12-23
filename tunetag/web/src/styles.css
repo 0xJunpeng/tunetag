@@ -471,6 +471,18 @@ tr.selected td:first-child { color: #fff; }
 }
 .banner.failed { border-color: color-mix(in srgb, var(--err) 35%, transparent); background: color-mix(in srgb, var(--err) 8%, transparent); color: var(--danger-text); }
 .banner.paused { border-color: rgba(251, 191, 36, .3); background: rgba(251, 191, 36, .08); color: var(--warn); }
+.live-tip {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 10px 14px 0;
+  padding: 7px 12px;
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--accent) 5%, var(--panel));
+}
 .progress {
   flex: 1;
   min-width: 100px;
