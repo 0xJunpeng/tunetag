@@ -81,41 +81,69 @@ function Dots({ counts }: { counts: Record<string, number> }) {
   )
 }
 
+/** 目录树按名称过滤：命中节点保留其整棵子树，其余只保留命中后代的分支 */
+function filterTree(node: TreeNode, q: string): TreeNode | null {
+  if (!q) return node
+  const hit = node.name.toLowerCase().includes(q)
+  const children = node.children
+    .map((c) => filterTree(c, q))
+    .filter((c): c is TreeNode => c !== null)
+  if (!hit && !children.length) return null
+  return { ...node, children: hit ? node.children : children }
+}
+
 function TreeView({
   node,
   depth,
   selected,
   onSelect,
+  forceOpen = false,
 }: {
   node: TreeNode
   depth: number
   selected: string
   onSelect: (rel: string) => void
+  forceOpen?: boolean
 }) {
   const [open, setOpen] = useState(depth < 2)
-  const hasChildren = node.children.length > 0
+  const hasChildren = node.children.some((c) => c.kind === 'folder')
+  const isOpen = forceOpen || open
   return (
     <div className="tree-node">
-      <div className={`tree-row ${selected === node.rel_path ? 'active' : ''}`} onClick={() => onSelect(node.rel_path)}>
+      <div
+        className={`tree-row ${selected === node.rel_path ? 'active' : ''}`}
+        onClick={() => {
+          onSelect(node.rel_path)
+          if (hasChildren && !isOpen) setOpen(true)
+        }}
+      >
         <span
           className="caret"
+          title={hasChildren ? (isOpen ? '收起子目录' : '展开子目录') : undefined}
           onClick={(e) => {
             e.stopPropagation()
             if (hasChildren) setOpen((v) => !v)
           }}
         >
-          {hasChildren ? (open ? '▾' : '▸') : '·'}
+          {hasChildren ? (isOpen ? '▾' : '▸') : '·'}
         </span>
-        <span className="name">{node.name || '/'}</span>
+        <span className="name" title={node.rel_path}>{node.name || '/'}</span>
         <Dots counts={node.status_counts} />
         <span className="count">{node.audio_count || ''}</span>
       </div>
-      {open && hasChildren && (
+      {isOpen && hasChildren && (
         <div className="tree-children">
           {node.children
             .filter((c) => c.kind === 'folder')
             .map((child) => (
-              <TreeView key={child.rel_path} node={child} depth={depth + 1} selected={selected} onSelect={onSelect} />
+              <TreeView
+                key={child.rel_path}
+                node={child}
+                depth={depth + 1}
+                selected={selected}
+                onSelect={onSelect}
+                forceOpen={forceOpen}
+              />
             ))}
         </div>
       )}
@@ -852,6 +880,8 @@ export default function App() {
     return lib ? Number(lib) : null
   })
   const [selectedDir, setSelectedDir] = useState(() => initial.get('dir') ?? '')
+  const [dirFilter, setDirFilter] = useState('')
+  const [pageSize, setPageSize] = useState(200)
   const [bucket, setBucket] = useState('')
   const [selectedTrack, setSelectedTrack] = useState<number | null>(null)
   const [job, setJob] = useState<Job | null>(null)
@@ -910,10 +940,20 @@ export default function App() {
     enabled: libraryId !== null,
     refetchInterval: liveRefresh ? 2000 : false,
   })
+  useEffect(() => { setPageSize(200) }, [libraryId, selectedDir, bucket])
+  const filteredTree = useMemo(
+    () => (tree.data ? filterTree(tree.data, dirFilter.trim().toLowerCase()) : null),
+    [tree.data, dirFilter],
+  )
   const tracks = useQuery({
-    queryKey: ['tracks', libraryId, selectedDir, bucket],
+    queryKey: ['tracks', libraryId, selectedDir, bucket, pageSize],
     queryFn: () =>
-      api.tracks({ library_id: libraryId!, dir: selectedDir || undefined, bucket: bucket || undefined, page_size: 200 }),
+      api.tracks({
+        library_id: libraryId!,
+        dir: selectedDir || undefined,
+        bucket: bucket || undefined,
+        page_size: Math.min(500, pageSize),
+      }),
     enabled: libraryId !== null,
     refetchInterval: liveRefresh ? 2000 : false,
   })
@@ -1091,16 +1131,29 @@ export default function App() {
             ))}
           </div>
           <div className="section-title">目录</div>
-          {tree.data ? (
+          {tree.data && (
+            <div className="tree-tools">
+              <input
+                className="tree-search"
+                placeholder="搜索目录名…"
+                value={dirFilter}
+                onChange={(e) => setDirFilter(e.target.value)}
+              />
+            </div>
+          )}
+          {filteredTree ? (
             <TreeView
-              node={tree.data}
+              node={filteredTree}
               depth={0}
               selected={selectedDir}
+              forceOpen={!!dirFilter.trim()}
               onSelect={(rel) => {
                 setSelectedDir(rel)
                 setSelectedTrack(null)
               }}
             />
+          ) : tree.data ? (
+            <div className="tree-empty">没有匹配的目录</div>
           ) : (
             <div className="hint" style={{ padding: 10 }}>
               {tree.isLoading ? '加载中…' : '还没有数据，点右上「扫描」'}
@@ -1248,6 +1301,18 @@ export default function App() {
                 )}
               </tbody>
             </table>
+            {!!tracks.data?.total && items.length < tracks.data.total && (
+              <div className="load-more">
+                <span>已显示 {items.length} / {tracks.data.total} 首</span>
+                <button
+                  className="ghost"
+                  disabled={pageSize >= 500 || tracks.isFetching}
+                  onClick={() => setPageSize((v) => Math.min(500, v + 200))}
+                >
+                  {pageSize >= 500 ? '最多 500 首，选子目录查看' : '加载更多'}
+                </button>
+              </div>
+            )}
           </div>
         </main>
 
