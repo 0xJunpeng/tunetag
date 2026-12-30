@@ -10,10 +10,12 @@ HTTP 请求扛不住。统一返回 ``job_id``，前端订阅 SSE 看进度，�
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -133,6 +135,118 @@ async def list_tracks(
 async def list_fields():
     """字段名与中文标签。前端三列表的列定义来自这里，避免两边各写一套。"""
     return {"fields": [{"name": n, "label": FIELD_LABELS.get(n, n)} for n in FIELDS]}
+
+
+AUDIO_MIME = {
+    "flac": "audio/flac",
+    "mp3": "audio/mpeg",
+    "wav": "audio/wav",
+    "m4a": "audio/mp4",
+    "mp4": "audio/mp4",
+    "alac": "audio/mp4",
+    "aac": "audio/aac",
+    "ogg": "audio/ogg",
+    "opus": "audio/ogg",
+    "ape": "audio/ape",
+    "wma": "audio/x-ms-wma",
+    "aiff": "audio/aiff",
+    "aif": "audio/aiff",
+}
+
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
+# 开放式 Range（bytes=0-）的分块上限：网盘整首 25 MB 要 25 秒，
+# 先给浏览器 2 MiB 就能在 3 秒内起播，播完再按需请求下一段。
+OPEN_RANGE_CHUNK = 2 * 1024 * 1024
+
+
+def _parse_range(header: str, size: int) -> tuple[int, int] | None:
+    """解析单段 Range；返回 None 表示不合法或越界（由调用方回 416）。"""
+    m = _RANGE_RE.match(header.strip())
+    if not m or size <= 0:
+        return None
+    first, last = m.group(1), m.group(2)
+    if not first and not last:
+        return None
+    if not first:  # bytes=-N，取末尾 N 字节
+        suffix = int(last)
+        if suffix <= 0:
+            return None
+        return max(0, size - suffix), size - 1
+    start = int(first)
+    if start >= size:
+        return None
+    end = min(int(last), size - 1) if last else min(size - 1, start + OPEN_RANGE_CHUNK - 1)
+    if end < start:
+        return None
+    return start, end
+
+
+@router.get("/{track_id}/stream")
+async def stream_track(track_id: int, request: Request, session: AsyncSession = Depends(get_session)):
+    """流式播放音频，支持 HTTP Range（拖动进度条必需）。
+
+    统一走存储适配器的 ``fetch_range``：本地目录和 WebDAV/AList 都是同一条路径，
+    不把整首歌下载到内存或磁盘，也不改动音频文件本身。
+    """
+    track = await _track_or_404(session, track_id)
+    library = await session.get(Library, track.library_id)
+    if library is None:
+        raise HTTPException(404, detail={"code": "library.not_found", "message": "资料库不存在"})
+
+    adapter = create_adapter(library)
+    try:
+        size = track.size or 0
+        if size <= 0:
+            try:
+                size = (await adapter.stat(track.rel_path)).size
+            except Exception:  # noqa: BLE001
+                size = 0
+        range_header = request.headers.get("range")
+        if range_header:
+            parsed = _parse_range(range_header, size)
+            if parsed is None:
+                await adapter.close()
+                return Response(
+                    status_code=416,
+                    headers={"Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes"},
+                )
+            start, end = parsed
+            status_code = 206
+        else:
+            start, end = 0, max(0, size - 1)
+            status_code = 200
+
+        raw_ext = track.format or (track.rel_path.rsplit(".", 1)[-1] if "." in track.rel_path else "")
+        mime = AUDIO_MIME.get(raw_ext.lower(), "application/octet-stream")
+        rel = track.rel_path
+
+        async def _iter():
+            pos = start
+            try:
+                while size <= 0 or pos <= end:
+                    chunk = min(512 * 1024, end - pos + 1) if size > 0 else 512 * 1024
+                    data = await adapter.fetch_range(rel, pos, chunk)
+                    if not data:
+                        break
+                    yield data
+                    pos += len(data)
+            finally:
+                await adapter.close()
+
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "private, no-cache",
+        }
+        if size > 0:
+            headers["Content-Length"] = str(end - start + 1)
+        if status_code == 206:
+            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        return StreamingResponse(_iter(), status_code=status_code, media_type=mime, headers=headers)
+    except Exception:
+        await adapter.close()
+        raise
 
 
 @router.get("/{track_id}/cover")

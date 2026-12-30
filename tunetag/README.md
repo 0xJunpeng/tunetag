@@ -122,6 +122,10 @@ Spotify、歌词优先网易云；只有分数贴近第一名的候选能参与�
 扫描结果边扫边可见；点开曲目详情会自动补读文件标签并发一次单曲刮削，
 候选出现后面板自动刷新，不必手动点「重新刮削」。
 
+**试听**：底部播放条走 `GET /api/tracks/{id}/stream`，按 HTTP Range 从存储适配器分块流式读取（本地 / WebDAV / AList 同一条路径），不下载整首、不改动音频。支持 200 / 206 / 416；开放式 `bytes=0-` 一次只回 2 MiB，浏览器拿到首块即起播，播完再按需请求后续区间，慢网盘 25 MB 的 FLAC 也能几秒内开播。
+
+**界面**：「声库·志」纸墨朱三视图（音乐库 / 音乐源 / 刮削中心），纸白与深褐双主题；刊头全局搜索、目录下拉树、置信度队列、详情双栏编辑与封面三选一，均沿用原有功能。
+
 **总览**：统计、写入历史归组与 CSV 导出、运行参数、数据库快照下载。
 
 ---
@@ -150,6 +154,7 @@ Spotify、歌词优先网易云；只有分数贴近第一名的候选能参与�
 | GET | `/api/libraries/{id}/tree?depth=` | 目录树 + 每层状态汇总 |
 | GET | `/api/tracks?library_id=&dir=&bucket=&page=` | 曲目分页，`bucket=auto/review/not_found` |
 | GET | `/api/tracks/{id}` | 详情：当前标签、建议值、候选、写入历史、配额、阈值 |
+| GET | `/api/tracks/{id}/stream` | 音频流，支持 Range / 206（开放式 Range 按 2 MiB 分块） |
 | POST | `/api/tracks/{id}/refresh-tags` | 从文件重读标签（Range，不下载） |
 | POST | `/api/tracks/batch-scrape` | 批量刮削 |
 | POST | `/api/tracks/batch-apply` | 批量写入；不传 `items` 时按 `min_confidence` 无人值守 |

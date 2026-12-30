@@ -1,13 +1,9 @@
-/** 主题：dark / light，存 localStorage；首次进来跟随系统。 */
+/** 主题：light（纸白）/ dark（深褐纸面），存 localStorage；默认纸白。 */
 import { useEffect, useState } from 'react'
 
 export type Theme = 'dark' | 'light'
 
 const KEY = 'tunetag.theme'
-
-function systemTheme(): Theme {
-  return window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
-}
 
 export function readTheme(): Theme {
   try {
@@ -16,7 +12,7 @@ export function readTheme(): Theme {
   } catch {
     /* 隐私模式下 localStorage 可能抛错，忽略 */
   }
-  return systemTheme()
+  return 'light'
 }
 
 export function applyTheme(theme: Theme) {

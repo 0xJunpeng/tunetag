@@ -59,7 +59,19 @@ function scoreColor(score: number, thresholds: { auto: number; review: number })
   return 'var(--err)'
 }
 
-export function TrackDetail({ trackId, onClose, onJob, source }: { trackId: number; onClose: () => void; onJob?: (jobId: number) => void; source?: string }) {
+export function TrackDetail({
+  trackId,
+  onClose,
+  onJob,
+  source,
+  onPlay,
+}: {
+  trackId: number
+  onClose: () => void
+  onJob?: (jobId: number) => void
+  source?: string
+  onPlay?: (trackId: number) => void
+}) {
   const qc = useQueryClient()
   // 打开曲目即补齐信息：扫描只落技术元数据，文本标签与刮削候选都要再跑一次才有。
   // 旧行为要手动点「重新刮削」，这里按曲目自动触发一次，结果出来自动刷新本面板。
@@ -325,8 +337,14 @@ export function TrackDetail({ trackId, onClose, onJob, source }: { trackId: numb
     onError: (e: Error) => setMessage(e.message),
   })
 
-  if (detail.isLoading) return <aside className="detail"><div className="hint" style={{ padding: 20 }}>加载中…</div></aside>
-  if (!d) return <aside className="detail"><div className="hint" style={{ padding: 20 }}>加载失败</div></aside>
+  const closingHead = (text: string) => (
+    <div className="detail-head">
+      <div className="detail-title">{text}</div>
+      <div className="detail-actions"><button className="ghost" onClick={onClose}>关闭</button></div>
+    </div>
+  )
+  if (detail.isLoading) return <aside className="detail detail-split">{closingHead('加载中…')}</aside>
+  if (!d) return <aside className="detail detail-split">{closingHead('加载失败')}</aside>
 
   const top = d.candidates[0]
   const coverCands = d.candidates.filter((c) => c.cover_url)
@@ -346,6 +364,7 @@ export function TrackDetail({ trackId, onClose, onJob, source }: { trackId: numb
           </div>
         </div>
         <div className="detail-actions">
+          {onPlay && <button className="ghost" onClick={() => onPlay(trackId)}>▶ 试听</button>}
           <button className="ghost" onClick={() => doRefreshTags.mutate()} disabled={doRefreshTags.isPending}>重读标签</button>
           <button onClick={() => doScrape.mutate(false)} disabled={doScrape.isPending || autoWaiting}>
             {doScrape.isPending || autoWaiting ? '刮削中…' : '重新刮削'}

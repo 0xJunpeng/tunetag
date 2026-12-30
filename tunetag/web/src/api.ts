@@ -270,6 +270,10 @@ const post = <T,>(path: string, body?: unknown) =>
 export const api = {
   libraries: () => req<Library[]>('/api/libraries'),  createLibrary: (payload: Record<string, unknown>) => post<Library>('/api/libraries', payload),
   deleteLibrary: (id: number) => req<void>(`/api/libraries/${id}`, { method: 'DELETE' }),
+  testLibrary: (id: number, probeWrite = false) =>
+    post<{ id: number; capabilities: string[]; writable: boolean; notes: string[] }>(
+      `/api/libraries/${id}/test?probe_write=${probeWrite}`,
+    ),
   tree: (id: number, depth = 3) => req<TreeNode>(`/api/libraries/${id}/tree?depth=${depth}`),
   scan: (id: number, force = false) => post<{ job_id: number; status: string }>(`/api/libraries/${id}/scan?force=${force}`),
   tracks: (params: Record<string, string | number | undefined>) => {
@@ -323,6 +327,8 @@ export const api = {
     }),
   /** 文件里当前内嵌的封面。bust 用来在写入后绕过浏览器缓存。 */
   coverUrl: (id: number, bust?: number | string) => `/api/tracks/${id}/cover${bust ? `?v=${bust}` : ''}`,
+  /** 流式播放地址，支持 Range 拖动进度。 */
+  streamUrl: (id: number) => `/api/tracks/${id}/stream`,
   /** 上传一张本地图片作为封面，返回令牌，写回时随 apply 提交 cover_upload。 */
   uploadCover: async (id: number, file: File): Promise<{ token: string; mime: string; url: string }> => {
     const body = new FormData()
