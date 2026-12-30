@@ -197,6 +197,25 @@ export type PriorityPayload = {
   custom: boolean
 }
 
+export type ClassifyItem = {
+  track_id: number
+  from: string
+  to: string | null
+  artist: string | null
+  album: string | null
+  basis: string
+  action: 'move' | 'skip'
+  reason?: string | null
+}
+
+export type ClassifyPlan = {
+  items: ClassifyItem[]
+  total: number
+  to_move: number
+  skipped: number
+  conflicts: number
+}
+
 export type LogGroup = {
   track_id: number
   rel_path: string | null
@@ -295,6 +314,10 @@ export const api = {
   apply: (id: number, payload: Record<string, unknown>) => post<{ job_id: number; status: string }>(`/api/tracks/${id}/apply`, { ...payload, mode: 'write' }),
   rollback: (id: number, logId: number) => post<{ job_id: number }>(`/api/tracks/${id}/rollback`, { log_id: logId }),
   batchApply: (payload: Record<string, unknown>) => post<{ job_id: number | null; count: number; message?: string }>('/api/tracks/batch-apply', payload),
+  /** 预览「歌手/专辑」分类计划，不改动文件。 */
+  classifyPreview: (payload: Record<string, unknown>) => post<ClassifyPlan>('/api/tracks/classify/preview', payload),
+  /** 按确认过的计划排入后台分类任务。 */
+  classify: (payload: Record<string, unknown>) => post<{ job_id: number | null; count: number; message?: string }>('/api/tracks/classify', payload),
   sources: () => req<{ items: SourceInfo[] }>('/api/sources'),
   updateSource: (name: string, payload: Record<string, unknown>) =>
     req<SourceInfo>(`/api/sources/${name}`, { method: 'PUT', body: JSON.stringify(payload) }),

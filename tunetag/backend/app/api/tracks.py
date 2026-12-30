@@ -19,6 +19,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..classify import build_plan
 from ..config import get_settings
 from ..db import get_session
 from ..jobs import enqueue
@@ -26,6 +27,7 @@ from ..models import ApplyLog, Library, Track, TrackTag
 from ..schemas import (
     ApplyRequest,
     BatchApplyRequest,
+    ClassifyRequest,
     RollbackRequest,
     ScrapeRequest,
     TrackOut,
@@ -35,6 +37,7 @@ from ..scrape.runner import latest_scrape_job, load_candidates, suggest_for_trac
 from ..sources import FIELDS, FIELD_LABELS, REGISTRY
 from .. import limits
 from ..storage import create_adapter
+from ..storage.base import CAP_MOVE
 from ..write import adapter_can_write, apply_fields, quota_snapshot
 from ..write.covers import cached_original, load_upload, save_upload, store_original
 from ..write.remote import read_tags_remote
@@ -412,6 +415,65 @@ async def batch_apply(payload: BatchApplyRequest, session: AsyncSession = Depend
     job = await enqueue(session, "apply", library.id, options)
     await session.commit()
     return {"job_id": job.id, "status": job.status, "kind": "apply", "count": count}
+
+
+def _require_move(library: Library) -> None:
+    if not (library.capabilities & CAP_MOVE):
+        raise HTTPException(
+            400,
+            detail={"code": "classify.read_only", "message": "该库不支持移动文件，请先测试写权限或换用可写本地目录"},
+        )
+
+
+@router.post("/classify/preview")
+async def classify_preview(payload: ClassifyRequest, session: AsyncSession = Depends(get_session)):
+    """预览「歌手/专辑」分类计划，不移动任何文件。"""
+    library = await _library_or_404(session, payload.library_id)
+    _require_move(library)
+    plan = await build_plan(
+        session,
+        library,
+        dir=payload.dir,
+        missing_as_unknown=payload.missing_as_unknown,
+        check_remote=True,
+    )
+    return plan.as_dict()
+
+
+@router.post("/classify")
+async def classify_tracks(payload: ClassifyRequest, session: AsyncSession = Depends(get_session)):
+    """把确认过的分类计划排进后台队列执行。"""
+    library = await _library_or_404(session, payload.library_id)
+    _require_move(library)
+    if payload.plan is not None:
+        moves = [
+            {"track_id": int(x["track_id"]), "from": str(x["from"]), "to": str(x["to"])}
+            for x in payload.plan
+            if x.get("action") == "move" and x.get("from") and x.get("to")
+        ]
+    else:
+        plan = await build_plan(
+            session,
+            library,
+            dir=payload.dir,
+            missing_as_unknown=payload.missing_as_unknown,
+            check_remote=True,
+        )
+        moves = [
+            {"track_id": i.track_id, "from": i.src, "to": i.dst or ""}
+            for i in plan.items
+            if i.action == "move" and i.dst
+        ]
+    if not moves:
+        return {"job_id": None, "count": 0, "message": "没有需要移动的文件"}
+    job = await enqueue(
+        session,
+        "classify",
+        library.id,
+        {"moves": moves, "move_lyrics": payload.move_lyrics},
+    )
+    await session.commit()
+    return {"job_id": job.id, "status": job.status, "kind": "classify", "count": len(moves)}
 
 
 @router.get("/{track_id}")

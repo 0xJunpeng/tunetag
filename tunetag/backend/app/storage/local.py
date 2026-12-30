@@ -118,7 +118,9 @@ class LocalStorage:
         shutil.copyfile(src, target)
 
     async def move(self, src: str, dst: str) -> None:
-        self._path(src).replace(self._path(dst))
+        target = self._path(dst)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        self._path(src).replace(target)
 
     async def upload_bytes(self, data: bytes, rel: str) -> None:
         target = self._path(rel)

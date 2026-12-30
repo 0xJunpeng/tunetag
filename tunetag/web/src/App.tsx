@@ -12,6 +12,7 @@ import {
   type Track,
 } from './api'
 import { TrackDetail } from './TrackDetail'
+import { ClassifyDialog } from './Classify'
 import { Player, parseTrackTitle } from './Player'
 import { useTheme } from './theme'
 import {
@@ -80,6 +81,7 @@ export default function App() {
   const [showOverview, setShowOverview] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
   const [showAddLibrary, setShowAddLibrary] = useState(false)
+  const [showClassify, setShowClassify] = useState(false)
   const [confirmDeleteLib, setConfirmDeleteLib] = useState<Library | null>(null)
   const [scrapeSource, setScrapeSource] = useState('')
   const [writeScope, setWriteScope] = useState<'all' | 'auto'>('all')
@@ -421,6 +423,14 @@ export default function App() {
             <button className="ghost" disabled={!lib || !!running} onClick={() => batchScrape.mutate()}>
               刮削当前目录
             </button>
+            <button
+              className="ghost"
+              disabled={!lib || !!running || !lib.capabilities.includes('move')}
+              title={lib && !lib.capabilities.includes('move') ? '该库不支持移动文件，请先测试写权限' : '按 歌手/专辑 自动整理文件'}
+              onClick={() => setShowClassify(true)}
+            >
+              自动分类
+            </button>
           </div>
         </div>
       </div>
@@ -736,6 +746,14 @@ export default function App() {
       {showSettings && <SourceSettings onClose={() => setShowSettings(false)} />}
       {showAddLibrary && (
         <AddLibrary onDone={() => libraries.refetch()} onClose={() => setShowAddLibrary(false)} />
+      )}
+      {showClassify && lib && (
+        <ClassifyDialog
+          library={lib}
+          selectedDir={selectedDir}
+          onClose={() => setShowClassify(false)}
+          onJob={(jobId) => { setShowClassify(false); startJob(jobId) }}
+        />
       )}
       {confirmDeleteLib && (
         <div className="modal" onClick={() => setConfirmDeleteLib(null)}>

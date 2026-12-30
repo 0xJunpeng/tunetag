@@ -176,6 +176,19 @@ class RollbackRequest(BaseModel):
     log_id: int
 
 
+class ClassifyRequest(BaseModel):
+    """按「歌手/专辑」整理的预览与执行参数。"""
+
+    library_id: int
+    dir: str | None = None
+    # 缺歌手/专辑时用「未知歌手」「未知专辑」兜底；默认跳过，避免造垃圾目录
+    missing_as_unknown: bool = False
+    # 同时移动同名的 .lrc 歌词文件
+    move_lyrics: bool = True
+    # 执行时仅移动预览中确认的条目（预览后标签若变了会跳过）
+    plan: list[dict] | None = None
+
+
 class SourceUpdate(BaseModel):
     enabled: bool | None = None
     priority: int | None = None

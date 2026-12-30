@@ -25,6 +25,7 @@
   或 ``{auto: true, min_confidence, track_ids?, dir?}``（无人值守：worker 内部
   逐首算建议值再写，不在 HTTP 请求里算——300 首算建议值要几十秒）
 - ``rollback`` ``{track_id, log_id}``
+- ``classify`` ``{moves: [{track_id, from, to}], move_lyrics}``
 
 写回（apply / rollback）之所以也走任务而不是同步 API：一首 300 MB 的 WAV
 下载 + 上传是分钟级，HTTP 请求扛不住，前端也没法显示进度。
@@ -40,6 +41,7 @@ import time
 import httpx
 from sqlalchemy import func, select, update
 
+from .classify import sync_moved_track
 from .db import get_session_factory
 from .models import Job, JobItem, Library, Track, utcnow
 from .scan.scanner import scan_library
@@ -47,6 +49,7 @@ from .scrape.runner import scrape_track, suggest_for_track
 from .sources import build_sources
 from . import limits
 from .storage import create_adapter
+from .storage.base import StorageError
 from .write.apply import apply_fields, rollback as rollback_track
 from .write.covers import load_upload
 
@@ -234,6 +237,9 @@ class JobRunner:
                     job.message = await self._run_apply(session, job, library, progress)
                 elif job.kind == "rollback":
                     job.message = await self._run_rollback(session, library, options, progress)
+                elif job.kind == "classify":
+                    await self._ensure_items(session, job, library, options, kind="classify")
+                    job.message = await self._run_classify(session, job, library, options, progress)
                 else:
                     raise ValueError(f"未知任务类型：{job.kind}")
                 if job.status == "running":
@@ -316,6 +322,16 @@ class JobRunner:
         if kind == "scrape":
             tracks = await _select_tracks(session, library, options)
             payloads = [{"track_id": t.id, "auto": False} for t in tracks]
+        elif kind == "classify":
+            payloads = [
+                {
+                    "track_id": int(m["track_id"]),
+                    "from": str(m["from"]),
+                    "to": str(m["to"]),
+                }
+                for m in (options.get("moves") or [])
+                if m.get("track_id") and m.get("from") and m.get("to")
+            ]
         else:
             items = options.get("items") or []
             if items:
@@ -591,6 +607,97 @@ class JobRunner:
         if result.ok:
             return f"已回滚到写入 #{options.get('log_id')}"
         return f"回滚失败：{result.error_code} {result.error_msg}"
+
+    async def _run_classify(self, session, job: Job, library: Library, options: dict, progress) -> str:  # noqa: ANN001
+        """按预览确认的计划逐条 MOVE，并同步 Track / Entry 索引。"""
+        pending = await self._pending_items(session, job)
+        if not pending and job.total == 0:
+            return "没有要整理的曲目"
+        adapter = create_adapter(library)
+        total = job.total
+        done = job.done
+        moved = 0
+        failed: list[str] = []
+        try:
+            for item in pending:
+                item_id, track_id = item.id, item.track_id
+                payload = json.loads(item.payload or "{}")
+                src, dst = payload.get("from"), payload.get("to")
+                track = await session.get(Track, item.track_id) if item.track_id else None
+                if track is None or not src or not dst or track.rel_path != src:
+                    await self._mark(session, item, "skipped", "classify.stale", "曲目路径已变化")
+                    done += 1
+                    await self._check_control(session, job, done, total, f"已整理 {done}/{total}")
+                    continue
+                try:
+                    # 目标已存在绝不覆盖（预览之后可能有别的程序放进了文件）
+                    try:
+                        await adapter.stat(dst)
+                        await self._mark(session, item, "skipped", "classify.conflict", "目标已存在")
+                        done += 1
+                        await self._check_control(session, job, done, total, f"已整理 {done}/{total}（成功 {moved}）")
+                        continue
+                    except StorageError as exc:
+                        if exc.code != "storage.not_found":
+                            raise
+
+                    await adapter.move(src, dst)
+                    try:
+                        info = await adapter.stat(dst)
+                        if info.size:
+                            track.size = info.size
+                        if info.mtime is not None:
+                            track.mtime = info.mtime
+                    except StorageError:
+                        pass
+                    await sync_moved_track(session, library, track, src, dst)
+
+                    lrc_note = ""
+                    if options.get("move_lyrics", True):
+                        lrc_src, lrc_dst = _replace_ext(src, ".lrc"), _replace_ext(dst, ".lrc")
+                        lrc_note = await _move_sidecar_lrc(adapter, lrc_src, lrc_dst)
+                    await self._mark(session, item, "success", None, None, {"from": src, "to": dst, "note": lrc_note})
+                    moved += 1
+                except Exception as exc:  # noqa: BLE001 - 单条失败不拖垮整批
+                    await session.rollback()
+                    item = await session.get(JobItem, item_id)
+                    await self._mark(session, item, "failed", "classify.failed", f"{type(exc).__name__}: {exc}")
+                    failed.append(f"#{track_id}")
+                await session.commit()
+                done += 1
+                await self._check_control(
+                    session, job, done, total, f"已整理 {done}/{total}（成功 {moved}，失败 {len(failed)}）"
+                )
+        finally:
+            await adapter.close()
+        msg = f"分类完成：移动 {moved}，失败 {len(failed)}，共 {total}"
+        if failed:
+            msg += "；" + "；".join(failed[:5])
+        return msg
+
+
+def _replace_ext(rel: str, ext: str) -> str:
+    base, dot, _ = rel.rpartition(".")
+    return f"{base if dot else rel}{ext}"
+
+
+async def _move_sidecar_lrc(adapter, src: str, dst: str) -> str:  # noqa: ANN001
+    """顺手移动同名 .lrc，失败不影响主文件，也不覆盖已有歌词。"""
+    try:
+        await adapter.stat(src)
+    except StorageError:
+        return ""
+    try:
+        await adapter.stat(dst)
+        return ""
+    except StorageError as exc:
+        if exc.code != "storage.not_found":
+            return ""
+    try:
+        await adapter.move(src, dst)
+        return "（含 .lrc）"
+    except StorageError:
+        return ""
 
 
 async def _cover_for_track(session, track: Track) -> str | None:  # noqa: ANN001

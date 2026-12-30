@@ -11,7 +11,7 @@ import {
   type Stats,
   type TreeNode,
 } from './api'
-const JOB_KIND: Record<string, string> = { scan: '扫描', scrape: '刮削', apply: '写入', rollback: '回滚' }
+const JOB_KIND: Record<string, string> = { scan: '扫描', scrape: '刮削', apply: '写入', rollback: '回滚', classify: '分类' }
 const JOB_STATUS: Record<string, string> = {
   pending: '排队中', running: '运行中', paused: '已暂停',
   success: '已完成', failed: '失败', cancelled: '已取消',

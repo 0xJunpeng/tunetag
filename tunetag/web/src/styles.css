@@ -1058,6 +1058,46 @@ button.link.small:hover { color: var(--accent); background: none }
 /* 空资料库欢迎页用卡片居中 */
 .modal-card.lib-modal .card { border: none; padding: 0 }
 
+/* ===== 自动分类（歌手 / 专辑） ===== */
+.classify-modal { display: flex; flex-direction: column; max-height: 88vh; padding: 20px 24px }
+.classify-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 14px }
+.classify-head .hint code { font-family: var(--mono); border: 1px solid var(--line); padding: 0 4px }
+.classify-opts {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 10px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+}
+.classify-opts select {
+  margin-left: 6px; padding: 3px 8px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--ink); font-size: 12px;
+}
+.classify-note { font-size: 12px; color: var(--ink-soft); line-height: 1.7; padding: 10px 0 }
+.classify-err { padding: 8px 0 }
+.classify-summary {
+  display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  font-size: 13px; padding: 8px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+}
+.classify-summary .ok { color: var(--good) }
+.classify-summary .warn { color: var(--warn) }
+.classify-hint {
+  margin: 8px 0; padding: 7px 10px; font-size: 12px; line-height: 1.6;
+  border-left: 3px solid var(--accent); background: var(--accent-soft); color: var(--ink);
+}
+.classify-list { max-height: 42vh; overflow: auto; margin: 8px 0 }
+.classify-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) 18px minmax(0, 1.25fr) auto;
+  gap: 8px; align-items: center; padding: 6px 4px;
+  border-bottom: 1px solid var(--line); font-size: 12px; font-family: var(--mono);
+}
+.classify-row .cf-from { color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.classify-row .cf-arrow { color: var(--accent); text-align: center }
+.classify-row .cf-to { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.classify-row.sk .cf-to em { color: var(--warn); font-style: normal; font-family: var(--sans) }
+.classify-row .cf-basis {
+  font-family: var(--sans); font-size: 11px; color: var(--ink-soft);
+  border: 1px solid var(--line); padding: 1px 6px; white-space: nowrap;
+}
+.classify-foot { display: flex; align-items: center; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line) }
+
 /* 旧布局容器（侧边栏已移除） */
 .layout, .main, .sidebar, .mainbar, .libbars, .libitem, .libitem-tail,
 .cmp-wrap, .cmp-label, .th-apply, .lib-card, .table-wrap, .cell, .cell-input,

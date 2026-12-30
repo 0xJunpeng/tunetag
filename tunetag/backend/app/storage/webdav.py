@@ -354,6 +354,7 @@ class WebDAVStorage:
             raise StorageError("storage.upload_failed", f"上传 {rel} 失败：HTTP {resp.status_code}")
 
     async def move(self, src: str, dst: str) -> None:
+        await self.ensure_parent(dst)
         resp = await self._client.request(
             "MOVE",
             self._url(src),
