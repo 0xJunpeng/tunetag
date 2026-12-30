@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   api,
@@ -61,7 +61,8 @@ export default function App() {
   const [selectedDir, setSelectedDir] = useState(() => initial.get('dir') ?? '')
   const [dirFilter, setDirFilter] = useState('')
   const [dirOpen, setDirOpen] = useState(false)
-  const [pageSize, setPageSize] = useState(200)
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(50)
   const [bucket, setBucket] = useState('')
   const [libFilter, setLibFilter] = useState<LibFilter>('all')
   const [scrBucket, setScrBucket] = useState<ScrBucket>('review')
@@ -87,6 +88,17 @@ export default function App() {
   const [theme, toggleTheme] = useTheme()
 
   const dirPickerRef = useRef<HTMLDivElement | null>(null)
+  const wrapRef = useRef<HTMLDivElement | null>(null)
+  // 三个视图各自记住滚动位置，切视图互不干扰
+  const scrollPos = useRef<Record<View, number>>({ lib: 0, src: 0, scr: 0 })
+  const switchView = (v: View) => {
+    if (v === view) return
+    if (wrapRef.current) scrollPos.current[view] = wrapRef.current.scrollTop
+    setView(v)
+  }
+  useLayoutEffect(() => {
+    if (wrapRef.current) wrapRef.current.scrollTop = scrollPos.current[view]
+  }, [view])
   useEffect(() => {
     if (selectedTrack === null) return
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setSelectedTrack(null) }
@@ -140,22 +152,32 @@ export default function App() {
     [tree.data, dirFilter],
   )
 
-  useEffect(() => { setPageSize(200) }, [libraryId, selectedDir, bucket, libFilter, globalQ])
+  // 筛选条件一变就回到第 1 页
+  useEffect(() => { setPage(1) }, [libraryId, selectedDir, bucket, libFilter, globalQ, pageSize])
 
   const tracks = useQuery({
-    queryKey: ['tracks', libraryId, selectedDir, bucket, libFilter, globalQ, pageSize],
+    queryKey: ['tracks', libraryId, selectedDir, bucket, libFilter, globalQ, page, pageSize],
     queryFn: () =>
       api.tracks({
         library_id: libraryId!,
         dir: selectedDir || undefined,
         bucket: bucket || undefined,
         status: libFilter === 'applied' ? 'applied' : undefined,
+        lossless: libFilter === 'lossless' ? 1 : undefined,
         q: globalQ || undefined,
-        page_size: Math.min(500, pageSize),
+        page,
+        page_size: pageSize,
       }),
     enabled: view === 'lib' && libraryId !== null,
     refetchInterval: liveRefresh ? 2000 : false,
   })
+
+  // 总数变少时把页码拉回有效范围
+  useEffect(() => {
+    if (!tracks.data) return
+    const last = Math.max(1, Math.ceil(tracks.data.total / pageSize))
+    if (page > last) setPage(last)
+  }, [tracks.data?.total, pageSize, page])
 
   const scrapeQueue = useQuery({
     queryKey: ['scrape-queue', libraryId, scrBucket, globalQ],
@@ -278,11 +300,43 @@ export default function App() {
   }
   const currentTrack = queueIndex !== null ? queue[queueIndex] ?? null : null
 
-  const rawItems = tracks.data?.items ?? []
-  const items = useMemo(() => {
-    if (libFilter === 'lossless') return rawItems.filter((t) => LOSSLESS.has((t.format ?? '').toUpperCase()))
-    return rawItems
-  }, [rawItems, libFilter])
+  /** 「下一首播放」：插在当前曲目后面，不打断正在播的歌。 */
+  const playNextTrackById = (id: number) => {
+    if (currentTrack?.id === id) return
+    const list = tracks.data?.items ?? scrapeQueue.data?.items ?? []
+    const item = list.find((t) => t.id === id)
+    if (!item) return
+    if (queueIndex === null || !queue.length) {
+      playFrom([item], 0)
+      return
+    }
+    const without = queue.filter((t) => t.id !== id)
+    const cur = without.findIndex((t) => t.id === currentTrack?.id)
+    const insertAt = cur >= 0 ? cur + 1 : Math.min(queueIndex + 1, without.length)
+    const next = [...without]
+    next.splice(insertAt, 0, item)
+    setQueue(next)
+    setQueueIndex(cur >= 0 ? cur : Math.min(queueIndex, next.length - 1))
+  }
+  const removeFromQueue = (index: number) => {
+    if (index < 0 || index >= queue.length) return
+    const next = queue.filter((_, i) => i !== index)
+    setQueue(next)
+    setQueueIndex((cur) => {
+      if (cur === null || !next.length) return null
+      if (index === cur) return Math.min(cur, next.length - 1)
+      return index < cur ? cur - 1 : cur
+    })
+  }
+
+  const items = tracks.data?.items ?? []
+  const totalPages = Math.max(1, Math.ceil((tracks.data?.total ?? 0) / pageSize))
+  const pageNumbers = useMemo(() => {
+    const span = 7
+    if (totalPages <= span) return Array.from({ length: totalPages }, (_, i) => i + 1)
+    const start = Math.max(1, Math.min(page - 3, totalPages - span + 1))
+    return Array.from({ length: span }, (_, i) => start + i)
+  }, [page, totalPages])
   const scrape = stats.data?.scrape
   const running = liveRefresh
 
@@ -292,7 +346,7 @@ export default function App() {
       <span className="logo">声库<em>·</em>志</span>
       <nav>
         {(['lib', 'src', 'scr'] as View[]).map((v) => (
-          <button key={v} className={view === v ? 'on' : ''} onClick={() => setView(v)}>
+          <button key={v} className={view === v ? 'on' : ''} onClick={() => switchView(v)}>
             {VIEW_TITLE[v]}
           </button>
         ))}
@@ -331,13 +385,15 @@ export default function App() {
     return (
       <div className="app">
         {mast}
-        <div className="view" style={{ maxWidth: 620, paddingTop: 48 }}>
-          <p className="hint" style={{ letterSpacing: '.2em', color: 'var(--accent)', fontSize: 12 }}>开始 · 第一处音乐源</p>
-          <h3 style={{ fontSize: 32, margin: '6px 0 10px' }}>把音乐库放进来</h3>
-          <p className="hint" style={{ marginBottom: 20 }}>
-            添加本地目录、WebDAV 或 AList，扫描后即可逐首试听、逐字段挑选最准的元数据。只改标签，不动音频。
-          </p>
-          <AddLibrary onDone={() => libraries.refetch()} />
+        <div className="view-wrap">
+          <div className="view" style={{ maxWidth: 620, paddingTop: 48 }}>
+            <p className="hint" style={{ letterSpacing: '.2em', color: 'var(--accent)', fontSize: 12 }}>开始 · 第一处音乐源</p>
+            <h3 style={{ fontSize: 32, margin: '6px 0 10px' }}>把音乐库放进来</h3>
+            <p className="hint" style={{ marginBottom: 20 }}>
+              添加本地目录、WebDAV 或 AList，扫描后即可逐首试听、逐字段挑选最准的元数据。只改标签，不动音频。
+            </p>
+            <AddLibrary onDone={() => libraries.refetch()} />
+          </div>
         </div>
       </div>
     )
@@ -442,7 +498,7 @@ export default function App() {
             onClick={() => setSelectedTrack(t.id)}
             title={t.rel_path}
           >
-            <span className="no">{String(i + 1).padStart(2, '0')}</span>
+            <span className="no">{String((page - 1) * pageSize + i + 1).padStart(2, '0')}</span>
             <span className="th" aria-hidden="true">♪</span>
             <span className="t1">
               <b>{meta.title}</b>
@@ -462,6 +518,13 @@ export default function App() {
             >
               {isCurrent && queueIndex !== null ? '♪' : '▶'}
             </button>
+            <button
+              className="play-next-one"
+              title="下一首播放"
+              onClick={(e) => { e.stopPropagation(); playNextTrackById(t.id) }}
+            >
+              ＋
+            </button>
           </div>
         )
       })}
@@ -470,12 +533,27 @@ export default function App() {
           {tracks.isLoading ? '加载中…' : lib ? '这个目录下还没有曲目，点「扫描资料库」开始' : '请先添加一处音乐源'}
         </div>
       )}
-      {!!tracks.data?.total && items.length < tracks.data.total && (
-        <div className="load-more">
-          <span>已显示 {items.length} / {tracks.data.total} 首</span>
-          <button disabled={pageSize >= 500 || tracks.isFetching} onClick={() => setPageSize((v) => Math.min(500, v + 200))}>
-            {pageSize >= 500 ? '最多 500 首，可点目录缩小范围' : '加载更多'}
-          </button>
+      {!!tracks.data?.total && (
+        <div className="pager">
+          <span className="pager-info">
+            第 {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, tracks.data.total)} 首 / 共 {tracks.data.total} 首
+          </span>
+          <div className="pager-ctrls">
+            <button disabled={page <= 1} onClick={() => setPage(1)}>« 首页</button>
+            <button disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>‹ 上一页</button>
+            {pageNumbers.map((n) => (
+              <button key={n} className={`pg-no ${n === page ? 'on' : ''}`} onClick={() => setPage(n)}>{n}</button>
+            ))}
+            <button disabled={page >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>下一页 ›</button>
+            <button disabled={page >= totalPages} onClick={() => setPage(totalPages)}>末页 »</button>
+          </div>
+          <label className="pager-size">
+            每页
+            <select value={pageSize} onChange={(e) => setPageSize(Number(e.target.value))}>
+              {[50, 100, 200].map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+            首
+          </label>
         </div>
       )}
     </div>
@@ -624,7 +702,11 @@ export default function App() {
   return (
     <div className="app">
       {mast}
-      <div className="view-wrap">
+      <div
+        className="view-wrap"
+        ref={wrapRef}
+        onScroll={(e) => { scrollPos.current[view] = e.currentTarget.scrollTop }}
+      >
         {view === 'lib' ? libView : view === 'src' ? srcView : scrView}
       </div>
 
@@ -637,6 +719,7 @@ export default function App() {
             onJob={startJob}
             source={scrapeSource || undefined}
             onPlay={playTrackById}
+            onPlayNext={playNextTrackById}
           />
         </>
       )}
@@ -674,8 +757,11 @@ export default function App() {
 
       <Player
         track={currentTrack}
-        hasPrev={queueIndex !== null && queueIndex > 0}
-        hasNext={queueIndex !== null && queueIndex < queue.length - 1}
+        queue={queue}
+        queueIndex={queueIndex}
+        onSelect={(i) => setQueueIndex(i)}
+        onRemove={removeFromQueue}
+        onClear={() => { setQueue([]); setQueueIndex(null) }}
         onPrev={() => setQueueIndex((i) => (i !== null && i > 0 ? i - 1 : i))}
         onNext={() => setQueueIndex((i) => (i !== null && i < queue.length - 1 ? i + 1 : i))}
       />

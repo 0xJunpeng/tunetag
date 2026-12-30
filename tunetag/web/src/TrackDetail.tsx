@@ -24,6 +24,9 @@ export const FIELDS: { name: string; label: string; multiline?: boolean }[] = [
   { name: 'lyrics', label: '歌词', multiline: true },
 ]
 
+/** 左栏常规字段；歌词独立放在面板末尾，默认折叠、点「展开」编辑 */
+const EDIT_FIELDS = FIELDS.filter((f) => f.name !== 'lyrics')
+
 type Choice = { value: string | null; origin: string }
 
 /** 候选的某字段值。artists 是数组，统一成 "A / B"。 */
@@ -65,12 +68,14 @@ export function TrackDetail({
   onJob,
   source,
   onPlay,
+  onPlayNext,
 }: {
   trackId: number
   onClose: () => void
   onJob?: (jobId: number) => void
   source?: string
   onPlay?: (trackId: number) => void
+  onPlayNext?: (trackId: number) => void
 }) {
   const qc = useQueryClient()
   // 打开曲目即补齐信息：扫描只落技术元数据，文本标签与刮削候选都要再跑一次才有。
@@ -100,7 +105,7 @@ export function TrackDetail({
   const [sideCover, setSideCover] = useState(false)
   const [preview, setPreview] = useState<ApplyResult | null>(null)
   const [message, setMessage] = useState('')
-  const [lyricsOpen, setLyricsOpen] = useState<string | null>(null)
+  const [lyricsExpanded, setLyricsExpanded] = useState(false)
   const [inited, setInited] = useState<number | null>(null)
 
   const d = detail.data
@@ -148,6 +153,7 @@ export function TrackDetail({
     setOrigBroken(false)
     setPreview(null)
     setMessage('')
+    setLyricsExpanded(false)
     setInited(d.id)
   }, [d, inited])
 
@@ -173,6 +179,7 @@ export function TrackDetail({
   // 右栏 → 左栏：填单个字段
   const fillField = (field: string, value: string | null, origin: string) => {
     setChoice((prev) => ({ ...prev, [field]: { value, origin } }))
+    if (field === 'lyrics') setLyricsExpanded(true)
     setPreview(null)
   }
 
@@ -189,6 +196,7 @@ export function TrackDetail({
       applied++
     }
     setChoice(next)
+    if (next.lyrics) setLyricsExpanded(true)
     if (cand.cover_url) {
       setCoverKey(coverKeyOf(cand))
       setCoverUpload(null)
@@ -216,6 +224,7 @@ export function TrackDetail({
       applied++
     }
     setChoice(next)
+    if (next.lyrics) setLyricsExpanded(true)
     setPreview(null)
     setMessage(applied ? `已填入推荐组合：${applied} 个字段将变更` : '推荐组合与当前标签一致')
   }
@@ -307,7 +316,7 @@ export function TrackDetail({
       }),
     onSuccess: (res) => {
       setPreview(null)
-      setMessage(`已排队写入（任务 #${res.job_id}）`)
+      setMessage(`已保存，正在写入文件（任务 #${res.job_id}）`)
       onJob?.(res.job_id)
       qc.invalidateQueries({ queryKey: ['track', trackId] })
       // 文件内嵌封面可能已变，用新时间戳重新拉原封面
@@ -365,6 +374,15 @@ export function TrackDetail({
         </div>
         <div className="detail-actions">
           {onPlay && <button className="ghost" onClick={() => onPlay(trackId)}>▶ 试听</button>}
+          {onPlayNext && <button className="ghost" onClick={() => onPlayNext(trackId)}>＋ 下一首播放</button>}
+          <button
+            className="primary"
+            title="保存当前音乐信息并写入音频文件标签（含封面改动）"
+            disabled={(!changed.length && !coverDirty) || !d.library.writable || doWrite.isPending}
+            onClick={() => doWrite.mutate()}
+          >
+            {doWrite.isPending ? '保存中…' : '保存'}
+          </button>
           <button className="ghost" onClick={() => doRefreshTags.mutate()} disabled={doRefreshTags.isPending}>重读标签</button>
           <button onClick={() => doScrape.mutate(false)} disabled={doScrape.isPending || autoWaiting}>
             {doScrape.isPending || autoWaiting ? '刮削中…' : '重新刮削'}
@@ -462,7 +480,7 @@ export function TrackDetail({
             {/* 字段编辑 */}
             <div className="section-title">字段 · 直接编辑，或从右栏点选填入</div>
             <div className="edit-fields">
-              {FIELDS.map((f) => {
+              {EDIT_FIELDS.map((f) => {
                 const val = displayValue(f.name)
                 const origin = choice[f.name]?.origin
                 const isChanged = changed.includes(f.name)
@@ -471,7 +489,6 @@ export function TrackDetail({
                     <div className="edit-field-head">
                       <span className="edit-field-label">{f.label}</span>
                       {origin && <span className="edit-origin">{originLabel(origin)}</span>}
-                      {f.name === 'lyrics' && val && <button className="link" onClick={() => setLyricsOpen(val)}>看</button>}
                       {origin && <button className="mini" title="恢复为文件原值" onClick={() => resetField(f.name)}>↺</button>}
                     </div>
                     {f.multiline ? (
@@ -529,6 +546,34 @@ export function TrackDetail({
                 </div>
               ))}
             </div>
+
+            {/* 歌词：独立放在音乐信息末尾，默认折叠，点「展开」就地查看与编辑 */}
+            <div className={`lyrics-fold ${lyricsExpanded ? 'open' : ''}`}>
+              <div className="edit-field-head">
+                <span className="edit-field-label">歌词</span>
+                {choice.lyrics?.origin && <span className="edit-origin">{originLabel(choice.lyrics.origin)}</span>}
+                {choice.lyrics?.origin && (
+                  <button className="mini" title="恢复为文件原值" onClick={() => resetField('lyrics')}>↺</button>
+                )}
+                <button
+                  className="link small lyrics-toggle"
+                  onClick={() => setLyricsExpanded((v) => !v)}
+                >{lyricsExpanded ? '收起' : '展开'}</button>
+              </div>
+              {lyricsExpanded ? (
+                <textarea
+                  className="edit-input lyrics-edit"
+                  rows={8}
+                  value={displayValue('lyrics') ?? ''}
+                  placeholder="（空）"
+                  onChange={(e) => fillField('lyrics', e.target.value, 'manual')}
+                />
+              ) : (
+                <div className="lyrics-summary" onClick={() => setLyricsExpanded(true)}>
+                  {short(displayValue('lyrics'), 100)}
+                </div>
+              )}
+            </div>
           </div>
           <div className="dpane-foot">
             <label className="sidecar" title="勾选后写入时会另外生成 歌名.lrc 歌词文件">
@@ -541,8 +586,13 @@ export function TrackDetail({
             <button className="ghost" disabled={(!changed.length && !coverDirty) || doPreview.isPending} onClick={() => doPreview.mutate()}>
               {doPreview.isPending ? '计算中…' : '预览'}
             </button>
-            <button className="primary" disabled={(!changed.length && !coverDirty) || !d.library.writable || doWrite.isPending} onClick={() => doWrite.mutate()}>
-              {doWrite.isPending ? '提交中…' : '写入'}
+            <button
+              className="primary"
+              title="保存当前音乐信息并写入音频文件标签（含封面改动）"
+              disabled={(!changed.length && !coverDirty) || !d.library.writable || doWrite.isPending}
+              onClick={() => doWrite.mutate()}
+            >
+              {doWrite.isPending ? '保存中…' : '保存'}
             </button>
           </div>
         </section>
@@ -634,16 +684,6 @@ export function TrackDetail({
           </div>
         </section>
       </div>
-
-      {lyricsOpen && (
-        <div className="modal" onClick={() => setLyricsOpen(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="section-title" style={{ padding: 0 }}>歌词预览</div>
-            <pre className="lyrics">{lyricsOpen.slice(0, 6000)}</pre>
-            <button className="ghost" onClick={() => setLyricsOpen(null)}>关闭</button>
-          </div>
-        </div>
-      )}
 
       {coverPreview && (
         <div className="modal" onClick={() => setCoverPreview(null)}>

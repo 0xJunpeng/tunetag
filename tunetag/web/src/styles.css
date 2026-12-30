@@ -94,7 +94,6 @@ body {
   font-family: var(--sans);
   font-size: 15px;
   line-height: 1.75;
-  padding-bottom: 72px;
   -webkit-font-smoothing: antialiased;
 }
 [hidden] { display: none !important }
@@ -186,7 +185,7 @@ input[type='file'] { border: none; padding: 0 }
 select.bucket { font-size: 13px; padding: 4px 8px; border: 1px solid var(--line); background: var(--bg); width: auto }
 
 /* ===== 刊头 ===== */
-.app { min-height: 100vh; background: var(--bg) }
+.app { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: var(--bg) }
 .mast, .topbar {
   display: flex;
   align-items: center;
@@ -252,9 +251,16 @@ select.bucket { font-size: 13px; padding: 4px 8px; border: 1px solid var(--line)
 .chips span { font-size: 12px; color: var(--ink-soft); letter-spacing: .03em }
 .chips b { font-family: var(--serif); font-size: 16px; color: var(--ink); margin-left: 4px; font-weight: 700 }
 
-/* ===== 视图容器 ===== */
-.view-wrap { flex: 1 }
-.view { max-width: 1180px; margin: 0 auto; padding: 26px 30px 44px }
+/* ===== 视图容器：每个视图独立滚动，不共享页面滚动条 ===== */
+.mast { flex: none }
+.view-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: 88px;
+}
+.view { max-width: 1180px; margin: 0 auto; padding: 26px 30px 24px }
 .view h3 { font-size: 25px; font-weight: 700; line-height: 1.25; margin-bottom: 2px }
 .view .sub { font-size: 13px; color: var(--ink-soft); margin-bottom: 18px }
 
@@ -390,15 +396,40 @@ select.bucket { font-size: 13px; padding: 4px 8px; border: 1px solid var(--line)
 }
 .track:hover .play-one, .track.playing .play-one { color: var(--accent); border-color: var(--line); background: none }
 .track .dot { display: none }
-.load-more {
+.pager {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 14px;
-  padding: 18px 4px;
+  flex-wrap: wrap;
+  margin-top: 18px;
+  padding: 12px 4px 0;
+  border-top: 2px solid var(--line-strong);
   font-size: 13px;
   color: var(--ink-soft);
 }
-.load-more button { font-size: 13px; color: var(--accent); border-bottom: 1px solid var(--accent); background: none }
+.pager-info { font-variant-numeric: tabular-nums; white-space: nowrap }
+.pager-ctrls { display: flex; align-items: center; gap: 4px; flex-wrap: wrap }
+.pager-ctrls button {
+  padding: 3px 9px;
+  font-size: 13px;
+  border: 1px solid var(--line);
+  background: none;
+  color: var(--ink-soft);
+}
+.pager-ctrls button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); background: none }
+.pager-ctrls button.pg-no { min-width: 30px; font-variant-numeric: tabular-nums }
+.pager-ctrls button.on { border-color: var(--ink); background: var(--ink); color: var(--bg); font-weight: 600 }
+.pager-ctrls button.on:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #faf8f2 }
+.pager-size { display: flex; align-items: center; gap: 6px; white-space: nowrap }
+.pager-size select {
+  padding: 2px 6px;
+  font-size: 13px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+}
+
 
 /* ===== 音乐源台账 ===== */
 .ledger-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px }
@@ -477,18 +508,19 @@ table.ledger { width: 100%; border-collapse: collapse; border-top: 2px solid var
   z-index: 55;
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 9px 30px;
+  gap: 12px;
+  padding: 8px 26px;
   border-top: 2px solid var(--line-strong);
   background: var(--bg);
   font-size: 13px;
-  min-height: 64px;
-  flex-wrap: wrap;
+  min-height: 76px;
 }
 .player .pc {
-  width: 36px;
-  height: 36px;
+  position: relative;
+  width: 42px;
+  height: 42px;
   flex: none;
+  padding: 0;
   border: 1px solid var(--line-strong);
   background: linear-gradient(135deg, #c8451f, #3a1a10);
   display: flex;
@@ -496,10 +528,25 @@ table.ledger { width: 100%; border-collapse: collapse; border-top: 2px solid var
   justify-content: center;
   overflow: hidden;
   color: #f6ded2;
-  font-size: 12px;
+  font-size: 13px;
+  cursor: pointer;
 }
+.player .pc:hover, .player .pc.on { border-color: var(--accent) }
 .player .pc img { width: 100%; height: 100%; object-fit: cover }
-.player .pt { min-width: 0; flex: 0 1 210px }
+.player .pc-expand {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  padding: 0 3px;
+  font-size: 10px;
+  line-height: 1.4;
+  background: var(--ink);
+  color: var(--bg);
+  opacity: 0;
+  transition: opacity .15s;
+}
+.player .pc:hover .pc-expand, .player .pc.on .pc-expand { opacity: 1 }
+.player .pt { min-width: 0; flex: 0 1 190px }
 .player .pt b { font-weight: 600; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .player .pt small { color: var(--ink-soft); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .player .pbtn {
@@ -507,29 +554,208 @@ table.ledger { width: 100%; border-collapse: collapse; border-top: 2px solid var
   border: 1px solid var(--line);
   color: var(--ink);
   padding: 3px 10px;
-  font-size: 14px;
+  font-size: 13px;
   min-width: 34px;
+  white-space: nowrap;
 }
 .player .pbtn:hover { border-color: var(--accent); color: var(--accent); background: none }
-.player .pbtn.main { background: var(--ink); color: var(--bg); border-color: var(--ink); min-width: 40px }
-.player .pbtn.main:hover { background: var(--accent); border-color: var(--accent); color: #faf8f2 }
+.player .pbtn.play-toggle { background: var(--ink); color: var(--bg); border-color: var(--ink); min-width: 78px; font-weight: 600 }
+.player .pbtn.play-toggle:hover { background: var(--accent); border-color: var(--accent); color: #faf8f2 }
+.player .pbtn.queue-btn.on { border-color: var(--accent); color: var(--accent) }
+.player .bar-wrap { flex: 2 1 260px; min-width: 170px; display: flex; flex-direction: column; gap: 2px }
+.player .bar-lyric {
+  height: 18px;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.player .bar-lyric.on { color: var(--ink); font-family: var(--serif) }
 .player .bar {
-  flex: 2;
-  min-width: 140px;
-  height: 14px;
+  height: 16px;
   display: flex;
   align-items: center;
   cursor: pointer;
   position: relative;
+  touch-action: none;
 }
-.player .bar-track { position: relative; width: 100%; height: 2px; background: var(--line) }
-.player .bar i { position: absolute; left: 0; top: 0; height: 2px; background: var(--accent); transition: width .15s linear }
-.player .bar b { position: absolute; top: -3px; width: 8px; height: 8px; margin-left: -4px; background: var(--accent); opacity: 0 }
-.player .bar:hover b { opacity: 1 }
+.player .bar-track { position: relative; width: 100%; height: 3px; background: var(--line); border-radius: 2px }
+.player .bar i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  transition: width .1s linear;
+}
+.player .bar.dragging i, .player .bar.dragging b { transition: none }
+.player .bar b {
+  position: absolute;
+  top: -3.5px;
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0;
+  transition: left .1s linear;
+}
+.player .bar:hover b, .player .bar.dragging b { opacity: 1 }
+.player .bar-track s {
+  position: absolute;
+  top: -2px;
+  width: 1px;
+  height: 7px;
+  background: var(--ink-soft);
+  opacity: .5;
+  pointer-events: none;
+}
+.player .bar-track s.past { background: var(--accent); opacity: .75 }
+.player .bar-tip {
+  position: absolute;
+  bottom: 24px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 300px;
+  padding: 4px 9px;
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 11px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 60;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .16);
+}
+.player .bar-tip .tip-time { font-family: var(--mono); opacity: .75 }
+.player .bar-tip .tip-lyric { overflow: hidden; text-overflow: ellipsis }
 .player .tm { color: var(--ink-soft); flex: none; font-variant-numeric: tabular-nums; white-space: nowrap }
 .player .vol { display: flex; align-items: center; gap: 6px; color: var(--ink-soft); flex: none }
 .player .vol input[type='range'] { width: 70px; padding: 0; border: none }
 .player .perr { color: var(--accent); font-size: 12px; flex: none }
+
+/* 曲目行「下一首播放」 */
+.track .play-next-one {
+  flex: none;
+  border: 1px solid transparent;
+  background: none;
+  color: var(--ink-soft);
+  padding: 2px 7px;
+  font-size: 14px;
+  opacity: 0;
+}
+.track:hover .play-next-one { opacity: 1; border-color: var(--line) }
+.track .play-next-one:hover { color: var(--accent); border-color: var(--accent) }
+
+/* ===== 封面与滚动歌词展开层 ===== */
+.player-expand { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 20px 24px 100px }
+.expand-backdrop { position: absolute; inset: 0; background: var(--overlay); backdrop-filter: blur(3px) }
+.expand-card {
+  position: relative;
+  width: min(1040px, 100%);
+  height: min(680px, 100%);
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, .2);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.expand-top { display: flex; align-items: center; justify-content: space-between; padding: 10px 20px; border-bottom: 1px solid var(--line); flex: none }
+.expand-kicker { font-size: 11px; letter-spacing: .18em; color: var(--accent) }
+.expand-close { border: none; background: none; color: var(--ink-soft); font-size: 13px; cursor: pointer }
+.expand-close:hover { color: var(--accent) }
+.expand-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(220px, 350px) 1fr }
+.expand-cover {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  background: var(--soft);
+  border-right: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-size: 64px;
+}
+.expand-cover img {
+  width: 100%;
+  max-width: 290px;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .14);
+}
+.expand-right { min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 20px 28px 0 }
+.expand-title { font-family: var(--serif); font-size: 26px; line-height: 1.35; font-weight: 600 }
+.expand-sub { font-size: 13px; color: var(--ink-soft); margin-top: 2px }
+.expand-controls { display: flex; gap: 8px; margin: 14px 0 8px; padding-bottom: 12px; border-bottom: 1px solid var(--line) }
+.expand-controls .play-toggle { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 600 }
+.expand-controls .play-toggle:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #faf8f2 }
+.lyric-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 38% 0 45%;
+  mask-image: linear-gradient(transparent, #000 10%, #000 90%, transparent);
+}
+.lyric-line {
+  display: flex;
+  gap: 14px;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: none;
+  padding: 8px 6px;
+  font-family: var(--serif);
+  font-size: 16px;
+  line-height: 1.7;
+  color: var(--ink-soft);
+  cursor: pointer;
+  opacity: .58;
+  transition: opacity .18s, color .18s, transform .18s;
+}
+.lyric-line:hover { opacity: .95; color: var(--ink) }
+.lyric-line.past { opacity: .72 }
+.lyric-line.on { opacity: 1; color: var(--accent); font-size: 19px; font-weight: 600; transform: translateX(4px) }
+.lyric-ts { font-family: var(--mono); font-size: 11px; color: var(--faint); width: 38px; flex: none; padding-top: 4px }
+.lyrics-plain { font-family: var(--serif); white-space: pre-wrap; font-size: 15px; line-height: 1.9; color: var(--ink-soft) }
+.lyric-empty { text-align: center; color: var(--ink-soft); font-size: 14px; padding: 40px 10px }
+
+/* ===== 播放列表抽屉 ===== */
+.queue-drawer {
+  position: fixed;
+  right: 0;
+  bottom: 76px;
+  z-index: 56;
+  width: min(360px, 100vw);
+  max-height: min(60vh, 480px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-right: none;
+  border-bottom: none;
+  box-shadow: 0 -8px 30px rgba(0, 0, 0, .12);
+}
+.queue-head { display: flex; align-items: center; justify-content: space-between; padding: 9px 16px; background: var(--soft); border-bottom: 1px solid var(--line); font-size: 13px }
+.queue-head button { border: none; background: none; color: var(--ink-soft); font-size: 12px; margin-left: 12px; cursor: pointer }
+.queue-head button:hover:not(:disabled) { color: var(--accent) }
+.queue-list { flex: 1; min-height: 0; overflow-y: auto }
+.queue-row { display: flex; align-items: center; gap: 10px; padding: 7px 14px; border-bottom: 1px solid var(--line); font-size: 13px; cursor: pointer }
+.queue-row:hover { background: var(--row-hover) }
+.queue-row.on { background: var(--accent-soft); color: var(--accent) }
+.queue-row .q-no { font-family: var(--mono); font-size: 11px; color: var(--ink-soft); width: 24px; flex: none }
+.queue-row .q-name { flex: 1; min-width: 0; display: flex; flex-direction: column }
+.queue-row .q-name b, .queue-row .q-name small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.queue-row .q-name small { color: var(--ink-soft); font-size: 11px }
+.queue-row .q-del { border: none; background: none; color: var(--ink-soft); opacity: .5; cursor: pointer }
+.queue-row .q-del:hover { opacity: 1; color: var(--accent) }
+.queue-empty { padding: 28px 16px; text-align: center; color: var(--ink-soft); font-size: 13px }
 
 /* ===== 目录树 ===== */
 .tree-node { user-select: none }
@@ -716,8 +942,8 @@ table.ledger { width: 100%; border-collapse: collapse; border-top: 2px solid var
   border-left: 2px solid var(--line-strong);
   display: flex;
   flex-direction: column;
-  padding-bottom: 64px;
-  overflow: auto;
+  padding-bottom: 80px;
+  overflow: hidden;
 }
 .detail-head {
   display: flex;
@@ -736,14 +962,14 @@ table.ledger { width: 100%; border-collapse: collapse; border-top: 2px solid var
 .detail-actions button { font-size: 13px }
 .detail-msg { padding: 8px 22px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--accent) }
 .split-grid { display: grid; grid-template-columns: 1fr 1fr; flex: 1; min-height: 0 }
-.dpane { display: flex; flex-direction: column; min-width: 0 }
+.dpane { display: flex; flex-direction: column; min-width: 0; min-height: 0 }
 .dpane-edit { border-right: 1px solid var(--line) }
 .dpane-head, .dpane-foot { display: flex; align-items: center; gap: 10px; padding: 10px 18px; border-bottom: 1px solid var(--line) }
 .dpane-foot { border-bottom: none; border-top: 1px solid var(--line); flex-wrap: wrap }
 .dpane-title { font-weight: 600; font-size: 14px; letter-spacing: .06em; display: inline-flex; align-items: center }
 .dpane-ico { color: var(--accent); margin-right: 5px; display: inline }
 .dpane-sub { font-size: 12px; color: var(--ink-soft) }
-.dpane-body { padding: 6px 18px 22px; overflow: auto; flex: 1 }
+.dpane-body { padding: 6px 18px 22px; overflow: auto; flex: 1; min-height: 0 }
 button.small, button.ghost.small { font-size: 13px; padding: 3px 8px }
 
 .cover-edit { display: flex; gap: 14px; align-items: flex-start; margin-bottom: 12px }
@@ -785,6 +1011,22 @@ button.small, button.ghost.small { font-size: 13px; padding: 3px 8px }
 .edit-origin { font-size: 11px; color: var(--accent); margin-left: auto; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .edit-input { width: 100%; font-size: 14px; padding: 4px 8px; border: 1px solid var(--line); background: var(--bg) }
 textarea.edit-input { resize: vertical; min-height: 44px }
+.lyrics-fold { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line) }
+.lyrics-fold .edit-origin { margin-left: 0 }
+.lyrics-fold .lyrics-toggle { margin-left: auto; font-size: 13px; color: var(--accent) }
+.lyrics-summary {
+  font-size: 13px;
+  color: var(--ink-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+.lyrics-summary:hover { border-color: var(--accent) }
+textarea.lyrics-edit { line-height: 1.75; min-height: 150px }
 
 .score-bar { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--ink-soft); flex-wrap: wrap }
 .score-num { font-family: var(--serif); font-size: 20px; color: var(--accent) }
@@ -829,7 +1071,8 @@ button.link.small:hover { color: var(--accent); background: none }
   .mast, .topbar { padding: 12px 16px; gap: 12px }
   .mast-tools { margin-left: 0; width: 100% }
   .mast .search, .global-search { width: 100% }
-  .view { padding: 18px 16px 36px }
+  .view-wrap { padding-bottom: 120px }
+  .view { padding: 18px 16px 12px }
   .hero { flex-direction: column; align-items: flex-start; gap: 16px }
   .hero .cover { width: 116px; height: 116px }
   .hero .title { font-size: 25px }
@@ -837,8 +1080,21 @@ button.link.small:hover { color: var(--accent); background: none }
   .split-grid { grid-template-columns: 1fr }
   .dpane-edit { border-right: none; border-bottom: 1px solid var(--line) }
   .detail, .detail-split { width: 100vw }
-  .player { padding: 8px 14px; gap: 8px }
+  .player { padding: 8px 12px; gap: 8px; flex-wrap: wrap; min-height: 104px }
+  .player .pt { flex: 1 1 120px }
+  .player .pbtn.play-toggle { min-width: 68px }
+  .player .bar-wrap { order: 10; flex: 1 0 100% }
   .player .vol { display: none }
+  .player-expand { padding: 10px 10px 160px }
+  .expand-body { grid-template-columns: 1fr; grid-template-rows: 200px 1fr }
+  .expand-cover { padding: 14px; border-right: none; border-bottom: 1px solid var(--line) }
+  .expand-cover img { max-height: 170px; width: auto }
+  .expand-right { padding: 14px 16px 0 }
+  .expand-title { font-size: 20px }
+  .lyric-scroll { padding: 60px 0 100px }
+  .queue-drawer { bottom: 104px }
+  .pager { justify-content: center; gap: 8px }
+  .pager-ctrls button { padding: 3px 6px; font-size: 12px }
 }
 
 @media (prefers-reduced-motion: reduce) {

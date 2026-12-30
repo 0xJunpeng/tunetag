@@ -71,6 +71,7 @@ async def list_tracks(
     bucket: str | None = Query(None, description="auto / review / not_found"),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=500),
+    lossless: bool = Query(False, description="只列无损格式（FLAC/WAV/ALAC/APE/AIFF/AIF）"),
     session: AsyncSession = Depends(get_session),
 ):
     stmt = select(Track)
@@ -85,6 +86,8 @@ async def list_tracks(
         conditions.append(Track.status == status)
     if fmt:
         conditions.append(Track.format == fmt)
+    if lossless:
+        conditions.append(func.lower(Track.format).in_(["flac", "wav", "alac", "ape", "aiff", "aif"]))
     if q:
         conditions.append(Track.rel_path.like(f"%{q}%"))
     if bucket == "auto":
@@ -563,6 +566,42 @@ async def get_candidates(track_id: int, session: AsyncSession = Depends(get_sess
     await _track_or_404(session, track_id)
     cands = await load_candidates(session, track_id)
     return {"items": [{**(c.raw or {}), "score": c.score, "lyrics": c.lyrics} for c in cands]}
+
+
+@router.get("/{track_id}/lyrics")
+async def get_lyrics(track_id: int, session: AsyncSession = Depends(get_session)):
+    """播放器用：取当前曲目的歌词，按「文件内嵌 → 同目录 .lrc → 刮削候选」优先级。
+
+    只读且轻量：.lrc 限 512 KiB，不下载整首音频；没有歌词时返回 null 让前端显示占位。
+    """
+    track = await _track_or_404(session, track_id)
+    tag = await session.get(TrackTag, (track_id, "lyrics"))
+    if tag and tag.value and tag.value.strip():
+        return {"lyrics": tag.value, "source": "file"}
+
+    library = await session.get(Library, track.library_id)
+    if library is not None and "." in track.rel_path:
+        lrc_rel = f"{track.rel_path.rsplit('.', 1)[0]}.lrc"
+        adapter = create_adapter(library)
+        try:
+            info = await adapter.stat(lrc_rel)
+            if info.size and 0 < info.size <= 512 * 1024:
+                data = await adapter.fetch_range(lrc_rel, 0, info.size)
+                text = data.decode("utf-8-sig", errors="replace").strip()
+                if text:
+                    return {"lyrics": text, "source": "sidecar"}
+        except Exception:  # noqa: BLE001 - 没有 .lrc 或网盘不可读都很常见
+            pass
+        finally:
+            await adapter.close()
+
+    cands = await load_candidates(session, track_id)
+    best = next((c for c in cands if c.lyrics and c.lyrics.strip() and (c.raw or {}).get("is_chosen")), None)
+    if best is None:
+        best = next((c for c in cands if c.lyrics and c.lyrics.strip()), None)
+    if best is not None:
+        return {"lyrics": best.lyrics, "source": "candidate", "source_name": best.source}
+    return {"lyrics": None, "source": "none"}
 
 
 @router.post("/{track_id}/apply")

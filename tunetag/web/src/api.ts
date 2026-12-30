@@ -329,6 +329,11 @@ export const api = {
   coverUrl: (id: number, bust?: number | string) => `/api/tracks/${id}/cover${bust ? `?v=${bust}` : ''}`,
   /** 流式播放地址，支持 Range 拖动进度。 */
   streamUrl: (id: number) => `/api/tracks/${id}/stream`,
+  /** 播放器歌词：内嵌标签 → 同目录 .lrc → 刮削候选。 */
+  lyrics: (id: number) =>
+    req<{ lyrics: string | null; source: 'file' | 'sidecar' | 'candidate' | 'none'; source_name?: string }>(
+      `/api/tracks/${id}/lyrics`,
+    ),
   /** 上传一张本地图片作为封面，返回令牌，写回时随 apply 提交 cover_upload。 */
   uploadCover: async (id: number, file: File): Promise<{ token: string; mime: string; url: string }> => {
     const body = new FormData()
