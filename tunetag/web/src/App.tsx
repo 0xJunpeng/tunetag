@@ -69,6 +69,13 @@ export default function App() {
   const [scrBucket, setScrBucket] = useState<ScrBucket>('review')
   const [globalQ, setGlobalQ] = useState('')
   const [selectedTrack, setSelectedTrack] = useState<number | null>(null)
+  // 音乐库分类浏览：按歌手 / 按专辑分组，选中分组后只列该组曲目
+  const [facetBy, setFacetBy] = useState<'' | 'artist' | 'album'>('')
+  const [facetValue, setFacetValue] = useState('')
+  const [facetFilter, setFacetFilter] = useState('')
+  const [facetAll, setFacetAll] = useState(false)
+  // 刮削档案筛选：'' 全部 / 'new' 仅待刮削 / 'hit' 已复用历史成果
+  const [memoryFilter, setMemoryFilter] = useState<'' | 'new' | 'hit'>('')
 
   // 播放队列
   const [queue, setQueue] = useState<Track[]>([])
@@ -154,11 +161,41 @@ export default function App() {
     [tree.data, dirFilter],
   )
 
+  // 换库 / 换目录时清掉分类选中值，避免停在已不存在的分组上
+  useEffect(() => { setFacetValue('') }, [libraryId, selectedDir])
+
+  const facets = useQuery({
+    queryKey: ['facets', libraryId, facetBy, selectedDir, globalQ],
+    queryFn: () =>
+      api.facets({
+        library_id: libraryId!,
+        by: facetBy as 'artist' | 'album',
+        dir: selectedDir || undefined,
+        q: globalQ || undefined,
+      }),
+    enabled: view === 'lib' && libraryId !== null && facetBy !== '',
+    refetchInterval: liveRefresh ? 2000 : false,
+  })
+  // 刮削档案总览：本库有多少首之前刮削过、已经复用了多少首
+  const memoryStats = useQuery({
+    queryKey: ['memory', libraryId],
+    queryFn: () => api.memory(libraryId ?? undefined),
+    refetchInterval: liveRefresh ? 4000 : false,
+  })
+  const restoredHere = memoryStats.data?.restored_by_library?.[String(libraryId)] ?? 0
+  const archiveHint = memoryStats.data?.hint
+
+  const facetGroups = useMemo(() => {
+    const all = facets.data?.groups ?? []
+    const kw = facetFilter.trim().toLowerCase()
+    return kw ? all.filter((g) => g.name.toLowerCase().includes(kw)) : all
+  }, [facets.data, facetFilter])
+
   // 筛选条件一变就回到第 1 页
-  useEffect(() => { setPage(1) }, [libraryId, selectedDir, bucket, libFilter, globalQ, pageSize])
+  useEffect(() => { setPage(1) }, [libraryId, selectedDir, bucket, libFilter, globalQ, pageSize, facetBy, facetValue, memoryFilter])
 
   const tracks = useQuery({
-    queryKey: ['tracks', libraryId, selectedDir, bucket, libFilter, globalQ, page, pageSize],
+    queryKey: ['tracks', libraryId, selectedDir, bucket, libFilter, globalQ, page, pageSize, facetBy, facetValue, memoryFilter],
     queryFn: () =>
       api.tracks({
         library_id: libraryId!,
@@ -167,6 +204,9 @@ export default function App() {
         status: libFilter === 'applied' ? 'applied' : undefined,
         lossless: libFilter === 'lossless' ? 1 : undefined,
         q: globalQ || undefined,
+        artist: facetBy === 'artist' ? facetValue || undefined : undefined,
+        album: facetBy === 'album' ? facetValue || undefined : undefined,
+        memory: memoryFilter || undefined,
         page,
         page_size: pageSize,
       }),
@@ -220,6 +260,7 @@ export default function App() {
       qc.invalidateQueries({ queryKey: ['libraries'] })
       qc.invalidateQueries({ queryKey: ['stats'] })
       qc.invalidateQueries({ queryKey: ['track'] })
+      qc.invalidateQueries({ queryKey: ['memory'] })
     })
     return stop
   }, [job?.id, job?.status])
@@ -250,6 +291,25 @@ export default function App() {
       qc.invalidateQueries({ queryKey: ['stats'] })
     },
     onError: (e: Error) => window.alert(`删除失败：${e.message}`),
+  })
+  const backfillMemory = useMutation({
+    mutationFn: () => api.backfillMemory(libraryId!),
+    onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey: ['memory'] })
+      window.alert(r.message)
+    },
+    onError: (e: Error) => window.alert(`归档失败：${e.message}`),
+  })
+  const restoreMemory = useMutation({
+    mutationFn: () => api.restoreMemory(libraryId!),
+    onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey: ['tracks'] })
+      qc.invalidateQueries({ queryKey: ['memory'] })
+      qc.invalidateQueries({ queryKey: ['track'] })
+      qc.invalidateQueries({ queryKey: ['stats'] })
+      window.alert(r.message)
+    },
+    onError: (e: Error) => window.alert(`回填失败：${e.message}`),
   })
   const batchScrape = useMutation({
     mutationFn: () =>
@@ -426,10 +486,10 @@ export default function App() {
             <button
               className="ghost"
               disabled={!lib || !!running || !lib.capabilities.includes('move')}
-              title={lib && !lib.capabilities.includes('move') ? '该库不支持移动文件，请先测试写权限' : '按 歌手/专辑 自动整理文件'}
+              title={lib && !lib.capabilities.includes('move') ? '该库不支持移动文件，请先测试写权限' : '把网盘 / 本地文件真实移动到 歌手/专辑 目录'}
               onClick={() => setShowClassify(true)}
             >
-              自动分类
+              自动分类（移动文件）
             </button>
           </div>
         </div>
@@ -487,6 +547,96 @@ export default function App() {
         </div>
       </div>
 
+      <div className="facet-bar">
+        <span className="facet-label">分类浏览</span>
+        <div className="facet-modes">
+          {([['', '不分组'], ['artist', '按歌手'], ['album', '按专辑']] as ['' | 'artist' | 'album', string][]).map(([k, label]) => (
+            <button
+              key={k || 'none'}
+              className={facetBy === k ? 'on' : ''}
+              onClick={() => { setFacetBy(k); setFacetValue(''); setFacetFilter(''); setFacetAll(false) }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {facetBy && (
+          <>
+            <input
+              className="facet-search"
+              placeholder={`筛选${facetBy === 'artist' ? '歌手' : '专辑'}…`}
+              value={facetFilter}
+              onChange={(e) => { setFacetFilter(e.target.value); setFacetAll(false) }}
+            />
+            <span className="facet-count">{facets.data?.groups.length ?? 0} 组</span>
+          </>
+        )}
+      </div>
+      {facetBy && (
+        <div className="facet-chips">
+          {facetGroups.slice(0, facetAll ? undefined : 30).map((g) => (
+            <button
+              key={g.name}
+              className={`facet-chip ${facetValue === g.name ? 'on' : ''}`}
+              title={g.tagged ? `${g.tagged} 首来自文件标签，其余按目录推断` : '全部按目录推断'}
+              onClick={() => setFacetValue((v) => (v === g.name ? '' : g.name))}
+            >
+              {g.name}<em>{g.count}</em>
+              {g.tagged === 0 && <i className="guess" title="按目录结构推断">·</i>}
+            </button>
+          ))}
+          {!facetGroups.length && <span className="facet-empty">{facets.isLoading ? '正在统计分组…' : '没有匹配的分组'}</span>}
+          {facetGroups.length > 30 && !facetAll && (
+            <button className="facet-more link" onClick={() => setFacetAll(true)}>显示全部 {facetGroups.length} 组</button>
+          )}
+          {facetValue && (
+            <button className="facet-clear" onClick={() => setFacetValue('')}>
+              ✕ 清除「{facetValue}」
+            </button>
+          )}
+        </div>
+      )}
+      {facetBy && facetValue && (
+        <div className="facet-active">
+          正在按{facetBy === 'artist' ? '歌手' : '专辑'}浏览 <b>{facetValue}</b> · {tracks.data?.total ?? 0} 首
+          <button className="link" onClick={() => setFacetValue('')}>查看全部</button>
+        </div>
+      )}
+
+      {(!!memoryStats.data?.total || restoredHere > 0 || (stats.data?.scrape?.scraped ?? 0) > 0) && (
+        <div className="memory-bar">
+          <span className="memory-mark" title="刮削档案">♻</span>
+          <div className="memory-text">
+            <b>刮削档案</b>
+            {restoredHere > 0 ? (
+              <>本库已有 <b>{restoredHere}</b> 首复用历史刮削成果（标签与候选已回填），批量刮削会自动跳过它们</>
+            ) : !memoryStats.data?.total && (stats.data?.scrape?.scraped ?? 0) > 0 ? (
+              <>本库已有 <b>{stats.data?.scrape?.scraped}</b> 首刮削成果尚未存入档案，归档后重新添加网盘也不用重刮</>
+            ) : archiveHint?.count ? (
+              <>这个网盘之前刮削过 <b>{archiveHint.count}</b> 首，扫描后会自动复用，无需重新刮削</>
+            ) : (
+              <>已有 <b>{memoryStats.data?.total}</b> 首曲目留有历史刮削成果，重新添加网盘也不会丢</>
+            )}
+            <small>全站档案 {memoryStats.data?.total ?? 0} 首 · 已复用 {memoryStats.data?.restored ?? 0} 首</small>
+            {(archiveHint?.count ?? 0) === 0 && (stats.data?.scrape?.scraped ?? 0) > 0 && (
+              <button className="link" disabled={backfillMemory.isPending} onClick={() => backfillMemory.mutate()}>
+                {backfillMemory.isPending ? '归档中…' : `归档现有 ${stats.data?.scrape?.scraped} 首刮削成果`}
+              </button>
+            )}
+            {(archiveHint?.count ?? 0) > 0 && restoredHere === 0 && !!lib?.track_count && (
+              <button className="link" disabled={restoreMemory.isPending} onClick={() => restoreMemory.mutate()}>
+                {restoreMemory.isPending ? '回填中…' : '立即从档案回填'}
+              </button>
+            )}
+          </div>
+          <div className="memory-switch">
+            <button className={memoryFilter === '' ? 'on' : ''} onClick={() => setMemoryFilter('')}>全部</button>
+            <button className={memoryFilter === 'new' ? 'on' : ''} onClick={() => setMemoryFilter('new')}>仅待刮削</button>
+            <button className={memoryFilter === 'hit' ? 'on' : ''} onClick={() => setMemoryFilter('hit')}>♻ 已刮削</button>
+          </div>
+        </div>
+      )}
+
       {lib && !lib.writable && (
         <div className="readonly-tip">
           这个库是只读的：可以扫描、刮削和试听，但写回/回滚按钮不会开放。要真写标签，请添加本地目录库，或在网盘侧开通 WebDAV 写权限后重新探测。
@@ -520,6 +670,14 @@ export default function App() {
               {fmtPct(t.confidence)}
             </span>
             <span className={`st ${t.status === 'applied' ? 'ok' : t.status === 'matched' ? 'warn' : ''}`}>{statusLabel}</span>
+            {t.memory_hit && (
+              <span
+                className="mem-badge"
+                title={t.memory_same_library
+                  ? `已在该网盘刮削过（${t.memory_from}），历史标签与候选已复用，无需重刮`
+                  : `之前在「${t.memory_from}」刮削过，历史标签与候选已复用`}
+              >♻ 已刮削</span>
+            )}
             <span className="dur">{fmtDuration(t.duration)}</span>
             <button
               className="play-one"

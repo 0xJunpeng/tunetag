@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..core.crypto import encrypt
 from ..db import get_session
 from ..jobs import enqueue_scan
+from ..memory import hint_for_key, library_key
 from ..models import Entry, Library, Track
 from ..schemas import LibraryCreate, LibraryOut, TreeNode
 from ..storage import create_adapter
@@ -19,7 +20,7 @@ from ..storage.base import CAP_NAMES, CAP_PUT, Capabilities, StorageError, merge
 router = APIRouter(prefix="/api/libraries", tags=["libraries"])
 
 
-def _to_out(library: Library, track_count: int = 0, dir_count: int = 0) -> LibraryOut:
+def _to_out(library: Library, track_count: int = 0, dir_count: int = 0, memory_hint: dict | None = None) -> LibraryOut:
     config = json.loads(library.config_json or "{}")
     bits = library.capabilities
     caps = [name for bit, name in CAP_NAMES.items() if bits & bit]
@@ -35,6 +36,7 @@ def _to_out(library: Library, track_count: int = 0, dir_count: int = 0) -> Libra
         last_scan_at=library.last_scan_at,
         track_count=track_count,
         dir_count=dir_count,
+        memory_hint=memory_hint,
     )
 
 
@@ -87,7 +89,9 @@ async def create_library(payload: LibraryCreate, session: AsyncSession = Depends
     session.add(library)
     await session.commit()
     await session.refresh(library)
-    return _to_out(library)
+    # 重新添加同一个网盘时立刻给出「之前刮削过 N 首」的提示，别等扫描完
+    hint = await hint_for_key(session, library_key(library))
+    return _to_out(library, memory_hint=hint)
 
 
 @router.get("/{library_id}", response_model=LibraryOut)

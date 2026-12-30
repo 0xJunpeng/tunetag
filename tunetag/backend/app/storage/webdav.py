@@ -353,27 +353,28 @@ class WebDAVStorage:
         if resp.status_code not in (200, 201, 204):
             raise StorageError("storage.upload_failed", f"上传 {rel} 失败：HTTP {resp.status_code}")
 
-    async def move(self, src: str, dst: str) -> None:
+    async def move(self, src: str, dst: str, *, overwrite: bool = True) -> None:
+        """MOVE 到目标；``overwrite=False`` 用于自动分类，绝不覆盖已有文件。
+
+        写回流程是「上传临时文件 → MOVE 覆盖原文件」，需要 ``Overwrite: T``；
+        自动分类只往不存在的路径搬，用 ``Overwrite: F`` 让服务端在并发窗口
+        期兜底（目标恰好被别的程序放进了文件就回 412，任务标记冲突）。
+        """
         await self.ensure_parent(dst)
-        resp = await self._client.request(
-            "MOVE",
-            self._url(src),
-            headers={"Destination": self._url(dst), "Overwrite": "T"},
-        )
+        headers = {"Destination": self._url(dst), "Overwrite": "T" if overwrite else "F"}
+        resp = await self._client.request("MOVE", self._url(src), headers=headers)
         if resp.status_code in (201, 204):
             return
+        if not overwrite and resp.status_code in (412, 409, 405):
+            raise StorageError("storage.conflict", f"目标已存在，未覆盖：{dst}")
 
         # 123pan 对「Overwrite: T 且目标已存在」返回 500（实测：100 字节的小
         # 文件也一样，与大小无关）。P0 只测过"重命名到不存在的名字"，所以
         # 这条路径当时没暴露。降级方案：先删目标再 MOVE。
-        # 窗口期内目标不存在，但调用方手里有完整的本地副本，重传即可。
-        if resp.status_code in (409, 500, 502, 503):
+        # 仅限 overwrite=True（写回的原子替换）：调用方手里有完整本地副本。
+        if overwrite and resp.status_code in (409, 500, 502, 503):
             await self.delete(dst)
-            retry = await self._client.request(
-                "MOVE",
-                self._url(src),
-                headers={"Destination": self._url(dst), "Overwrite": "T"},
-            )
+            retry = await self._client.request("MOVE", self._url(src), headers=headers)
             if retry.status_code in (201, 204):
                 return
             raise StorageError(

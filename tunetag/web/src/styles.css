@@ -396,6 +396,121 @@ select.bucket { font-size: 13px; padding: 4px 8px; border: 1px solid var(--line)
 }
 .track:hover .play-one, .track.playing .play-one { color: var(--accent); border-color: var(--line); background: none }
 .track .dot { display: none }
+/* ===== 刮削档案：已刮削提示与筛选 ===== */
+.memory-mark { color: var(--good); font-size: 18px; flex: none; line-height: 1 }
+.memory-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin: 12px 0;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--good);
+  background: var(--soft);
+  font-size: 13px;
+}
+.memory-bar .memory-text { flex: 1; min-width: 220px; color: var(--ink-soft) }
+.memory-bar .memory-text b { color: var(--ink); font-weight: 600 }
+.memory-bar .memory-text > b:first-child { margin-right: 10px; letter-spacing: .1em }
+.memory-bar .memory-text small { display: block; margin-top: 3px; color: var(--ink-soft); font-size: 12px }
+.memory-bar .memory-text .link { margin-left: 8px; font-size: 12px }
+.memory-switch { display: flex; gap: 4px; flex: none }
+.memory-switch button {
+  border: 1px solid var(--line);
+  background: none;
+  color: var(--ink-soft);
+  padding: 3px 10px;
+  font-size: 12px;
+}
+.memory-switch button:hover { border-color: var(--good); color: var(--good); background: none }
+.memory-switch button.on { border-color: var(--good); background: var(--good); color: var(--bg); font-weight: 600 }
+.track .mem-badge {
+  flex: none;
+  font-size: 11px;
+  color: var(--good);
+  border: 1px solid var(--good);
+  padding: 0 5px;
+  white-space: nowrap;
+  letter-spacing: .03em;
+}
+.memory-tip, .memory-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--good);
+  background: var(--soft);
+  font-size: 13px;
+}
+.memory-tip { margin: 12px 18px 0 }
+.memory-hint { margin: 14px 0 }
+.memory-tip b, .memory-hint b { display: block; color: var(--ink); font-weight: 600 }
+.memory-tip small, .memory-hint small { display: block; margin-top: 3px; color: var(--ink-soft); font-size: 12px; line-height: 1.6 }
+/* ===== 音乐库分类浏览（按歌手 / 按专辑） ===== */
+.facet-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 0 8px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--line);
+}
+.facet-label { color: var(--ink-soft); letter-spacing: .16em; font-size: 12px }
+.facet-modes { display: flex; gap: 4px }
+.facet-modes button {
+  border: 1px solid var(--line);
+  background: none;
+  color: var(--ink-soft);
+  padding: 3px 11px;
+  font-size: 13px;
+}
+.facet-modes button:hover { border-color: var(--accent); color: var(--accent); background: none }
+.facet-modes button.on { border-color: var(--ink); background: var(--ink); color: var(--bg); font-weight: 600 }
+.facet-modes button.on:hover { background: var(--accent); border-color: var(--accent); color: #faf8f2 }
+.facet-search {
+  width: 150px;
+  padding: 3px 8px;
+  font-size: 13px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+}
+.facet-count { color: var(--ink-soft); margin-left: auto; font-variant-numeric: tabular-nums; font-size: 12px }
+.facet-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--line) }
+.facet-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--line);
+  background: none;
+  color: var(--ink);
+  padding: 3px 9px;
+  font-size: 13px;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.facet-chip:hover { border-color: var(--accent); color: var(--accent); background: none }
+.facet-chip.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); font-weight: 600 }
+.facet-chip em { font-style: normal; color: var(--ink-soft); font-size: 11px; font-variant-numeric: tabular-nums }
+.facet-chip i.guess { font-style: normal; color: var(--accent); opacity: .7 }
+.facet-empty, .facet-clear { color: var(--ink-soft); font-size: 12px }
+.facet-clear { border: 1px dashed var(--line); background: none; padding: 3px 9px }
+.facet-clear:hover { border-color: var(--accent); color: var(--accent); background: none }
+button.facet-more { font-size: 12px; align-self: center; border: 0; color: var(--accent) }
+.facet-active {
+  font-size: 13px;
+  color: var(--ink-soft);
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--line);
+}
+.facet-active b { color: var(--ink) }
+.facet-active button { margin-left: 10px }
+
 .pager {
   display: flex;
   align-items: center;
@@ -1070,7 +1185,12 @@ button.link.small:hover { color: var(--accent); background: none }
   margin-left: 6px; padding: 3px 8px; border: 1px solid var(--line);
   background: var(--bg); color: var(--ink); font-size: 12px;
 }
+.classify-opts .sep-input {
+  margin-left: 6px; width: 62px; padding: 3px 8px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--ink); font-size: 12px; font-family: var(--mono);
+}
 .classify-note { font-size: 12px; color: var(--ink-soft); line-height: 1.7; padding: 10px 0 }
+.classify-note code { font-family: var(--mono); border: 1px solid var(--line); padding: 0 4px }
 .classify-err { padding: 8px 0 }
 .classify-summary {
   display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
@@ -1100,7 +1220,8 @@ button.link.small:hover { color: var(--accent); background: none }
 
 /* 旧布局容器（侧边栏已移除） */
 .layout, .main, .sidebar, .mainbar, .libbars, .libitem, .libitem-tail,
-.cmp-wrap, .cmp-label, .th-apply, .lib-card, .table-wrap, .cell, .cell-input,
+/* .lib-card 仍在用（添加资料库弹窗的表单），不能跟着旧布局一起隐藏 */
+.cmp-wrap, .cmp-label, .th-apply, .table-wrap, .cell, .cell-input,
 .covers, .cover { display: none }
 .mast-tools .theme-toggle { border: none; background: none }
 

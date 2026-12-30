@@ -1,14 +1,16 @@
-"""按「歌手 / 专辑」自动整理音乐目录。
+"""按「歌手 / 专辑」自动整理音乐目录，并可按规则重命名文件。
 
 以资料库根目录 ``/`` 为基准，把每首歌移动为::
 
-    <歌手>/<专辑>/<原文件名>
+    <歌手>/<专辑>/<文件名>
 
+``文件名`` 默认保持原样；也可选「歌手 - 曲名」「仅曲名」「曲名 - 歌手」
+「音轨号. 曲名」「歌手 - 专辑 - 曲名」等命名规则，扩展名始终保留。
 多歌手合作时**不按每位歌手各放一份**，而是判断「这首歌属于哪个歌手的专辑」：
 专辑艺人（``album_artist``）优先；若没有，则看同专辑其他曲目的专辑艺人与
 艺人出现频次，推断专辑归属歌手；仍无依据才取第一歌手。
 
-分类只移动文件、不改音频内容、不覆盖已有文件；所有规划先经预览确认，
+分类只移动/改名文件、不改音频标签内容、不覆盖已有文件；所有规划先经预览确认，
 再作为 ``classify`` 任务进入后台队列执行（支持暂停 / 继续 / 取消 / 重试）。
 """
 
@@ -33,6 +35,25 @@ UNKNOWN_ARTIST = "未知歌手"
 UNKNOWN_ALBUM = "未知专辑"
 MAX_SEGMENT = 100
 
+# 文件名命名规则：keep = 保持原文件名（老行为），其余按标签拼装
+FILENAME_RULES = (
+    "keep",
+    "artist_title",
+    "title",
+    "title_artist",
+    "track_title",
+    "artist_album_title",
+)
+FILENAME_RULE_LABELS = {
+    "keep": "保持原文件名",
+    "artist_title": "歌手 - 曲名",
+    "title": "仅曲名",
+    "title_artist": "曲名 - 歌手",
+    "track_title": "音轨号. 曲名",
+    "artist_album_title": "歌手 - 专辑 - 曲名",
+}
+DEFAULT_SEPARATOR = " - "
+
 _BAD_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 _FEAT = re.compile(r"\s+(?:feat\.?|ft\.?|featuring|with)\s+.*$", re.IGNORECASE)
 _RESERVED = {
@@ -52,6 +73,8 @@ class ClassifyItem:
     basis: str = ""
     action: str = "skip"  # move | skip
     reason: str | None = None
+    # 命名规则的兜底说明，例如「无曲名标签，沿用原文件名」
+    name_note: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -63,6 +86,7 @@ class ClassifyItem:
             "basis": self.basis,
             "action": self.action,
             "reason": self.reason,
+            "name_note": self.name_note,
         }
 
 
@@ -97,6 +121,69 @@ def safe_segment(name: str | None, fallback: str = "") -> str:
     if s in (".", "..") or s.upper() in _RESERVED:
         return fallback
     return s[:MAX_SEGMENT].strip(" .") or fallback
+
+
+def _no_prefix(raw: str | None) -> str:
+    """``3/12`` → ``03``，用于「音轨号. 曲名」规则。"""
+    if not raw:
+        return ""
+    head = str(raw).split("/")[0].strip()
+    return f"{int(head):02d}" if head.isdigit() else ""
+
+
+def build_filename(
+    rel_path: str,
+    rule: str,
+    *,
+    title: str | None = None,
+    artist: str | None = None,
+    album: str | None = None,
+    track_no: str | None = None,
+    separator: str = DEFAULT_SEPARATOR,
+) -> tuple[str, str]:
+    """按规则算出新文件名，返回 ``(文件名, 兜底说明)``。
+
+    扩展名永远保留原样（大小写也不改）；片段逐个按 :func:`safe_segment`
+    清洗，防止非法字符或路径穿越。缺曲名标签时退回原文件名主体，这样即便
+    「仅曲名」规则也不会把文件改成空名。分隔符可由用户自定义（如 ``-``、
+    ``_``），但会去掉路径分隔符等危险字符。
+    """
+    filename = posixpath.basename(rel_path)
+    stem, ext = posixpath.splitext(filename)
+    if rule not in FILENAME_RULES:
+        rule = "keep"
+    if rule == "keep":
+        return filename, ""
+
+    sep = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", separator or "")[:8] or DEFAULT_SEPARATOR
+    note = ""
+    t = safe_segment(title)
+    if not t:
+        t = safe_segment(stem)
+        note = "无曲名标签，沿用原文件名"
+    a = safe_segment(artist)
+    al = safe_segment(album)
+
+    if rule == "artist_title":
+        parts = [p for p in (a, t) if p]
+    elif rule == "title_artist":
+        parts = [p for p in (t, a) if p]
+    elif rule == "artist_album_title":
+        parts = [p for p in (a, al, t) if p]
+    elif rule == "track_title":
+        prefix = _no_prefix(track_no)
+        if prefix:
+            parts = [f"{prefix}. {t}" if t else prefix]
+        else:
+            parts = [t]
+            note = "；".join(x for x in (note, "无音轨号，按曲名命名") if x)
+    else:  # title
+        parts = [t]
+
+    new_stem = safe_segment(sep.join(parts)) if parts else ""
+    if not new_stem:
+        return filename, note or "标签不足，保持原文件名"
+    return new_stem + ext, note
 
 
 def _album_key(album: str | None) -> str:
@@ -168,6 +255,8 @@ async def build_plan(
     dir: str | None = None,
     missing_as_unknown: bool = False,
     check_remote: bool = True,
+    filename_rule: str = "keep",
+    filename_separator: str = DEFAULT_SEPARATOR,
 ) -> ClassifyPlan:
     """生成分类计划；不改动任何文件。"""
     stmt = select(Track).where(Track.library_id == library.id, Track.status != "missing")
@@ -216,14 +305,25 @@ async def build_plan(
             items.append(item)
             continue
         item.artist, item.album = folder, album_folder
-        filename = posixpath.basename(t.rel_path)
+        filename, name_note = build_filename(
+            t.rel_path,
+            filename_rule,
+            title=tags.get("title"),
+            artist=folder,
+            album=album_folder,
+            track_no=tags.get("track_no"),
+            separator=filename_separator,
+        )
         dst = f"{folder}/{album_folder}/{filename}"
         item.dst = dst
+        item.name_note = name_note
 
         if dst == t.rel_path:
             item.reason = "已在目标位置"
-        elif dst in planned or (dst in existing_tracks and dst != t.rel_path):
-            item.reason = "目标文件已存在"
+        elif dst in planned:
+            item.reason = "目标文件已存在（本次计划中改名后重名）" if filename_rule != "keep" else "目标文件已存在"
+        elif dst in existing_tracks and dst != t.rel_path:
+            item.reason = "目标文件已存在（改名后与现有文件重名）" if filename_rule != "keep" else "目标文件已存在"
         else:
             planned.add(dst)
             item.action = "move"

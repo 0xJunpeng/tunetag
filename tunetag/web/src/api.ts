@@ -9,6 +9,8 @@ export type Library = {
   track_count: number
   dir_count: number
   last_scan_at: string | null
+  /** 添加资料库时返回：这个网盘之前刮削过多少首 */
+  memory_hint?: { count: number; last_scraped_at: string | null; name: string } | null
 }
 
 export type TreeNode = {
@@ -42,6 +44,42 @@ export type Track = {
   audio_hash: string | null
   audio_hash_bytes: number | null
   match_by: string | null
+  /** 刮削档案：这首是否复用了历史成果 */
+  memory_hit?: boolean
+  memory_from?: string | null
+  memory_scraped_at?: string | null
+  memory_same_library?: boolean
+}
+
+/** 一首曲目的刮削档案提示。 */
+export type MemoryHint = {
+  hit: boolean
+  library_name: string
+  library_kind: string
+  library_key: string
+  same_library: boolean
+  rel_path: string
+  scraped_at: string | null
+  applied_at: string | null
+  confidence: number | null
+  candidate_count: number
+  hits: number
+  key: string
+}
+
+export type MemoryStats = {
+  total: number
+  libraries: { key: string; name: string; kind: string; count: number; last_scraped_at: string | null }[]
+  restored: number
+  restored_by_library: Record<string, number>
+  hint: { key: string; name: string; kind: string; count: number; last_scraped_at: string | null } | null
+  recent: {
+    filename: string
+    library_name: string
+    scraped_at: string | null
+    applied_at: string | null
+    confidence: number | null
+  }[]
 }
 
 export type TrackPage = {
@@ -153,6 +191,7 @@ export type TrackDetail = {
   }
   scrape_job_id: number | null
   scraped_at: string | null
+  memory: MemoryHint | null
   candidates: CandidateRow[]
   logs: {
     id: number
@@ -197,6 +236,19 @@ export type PriorityPayload = {
   custom: boolean
 }
 
+/** 音乐库分类浏览的一个分组（歌手或专辑）。 */
+export type FacetGroup = {
+  name: string
+  count: number
+  tagged: number
+}
+
+export type FacetResult = {
+  by: 'artist' | 'album'
+  total: number
+  groups: FacetGroup[]
+}
+
 export type ClassifyItem = {
   track_id: number
   from: string
@@ -206,6 +258,8 @@ export type ClassifyItem = {
   basis: string
   action: 'move' | 'skip'
   reason?: string | null
+  /** 命名规则的兜底说明（如「无曲名标签，沿用原文件名」） */
+  name_note?: string
 }
 
 export type ClassifyPlan = {
@@ -304,9 +358,10 @@ export const api = {
   },
   track: (id: number) => req<TrackDetail>(`/api/tracks/${id}`),
   fields: () => req<{ fields: { name: string; label: string }[] }>('/api/tracks/fields'),
-  scrape: (id: number, refresh = false, sources?: string[]) =>
-    post<{ job_id: number; status: string }>(
-      `/api/tracks/${id}/scrape?refresh=${refresh}${sources?.length ? `&sources=${sources.join(',')}` : ''}`,
+  /** 单曲刮削。已复用档案时后端默认返回 skipped（不重复打音源），force 才强制重刮。 */
+  scrape: (id: number, refresh = false, sources?: string[], force = false) =>
+    post<{ job_id: number | null; status: string; skipped?: boolean; message?: string; memory?: MemoryHint }>(
+      `/api/tracks/${id}/scrape?refresh=${refresh}&force=${force}${sources?.length ? `&sources=${sources.join(',')}` : ''}`,
     ),
   batchScrape: (payload: Record<string, unknown>) => post<{ job_id: number; status: string }>('/api/tracks/batch-scrape', payload),
   refreshTags: (id: number) => post<{ ok: boolean; message?: string; tags: Record<string, string> }>(`/api/tracks/${id}/refresh-tags`),
@@ -314,6 +369,22 @@ export const api = {
   apply: (id: number, payload: Record<string, unknown>) => post<{ job_id: number; status: string }>(`/api/tracks/${id}/apply`, { ...payload, mode: 'write' }),
   rollback: (id: number, logId: number) => post<{ job_id: number }>(`/api/tracks/${id}/rollback`, { log_id: logId }),
   batchApply: (payload: Record<string, unknown>) => post<{ job_id: number | null; count: number; message?: string }>('/api/tracks/batch-apply', payload),
+  /** 刮削档案总览：多少首之前刮削过、按归属库分布、本库已复用多少首。 */
+  memory: (libraryId?: number) =>
+    req<MemoryStats>(`/api/tracks/memory${libraryId ? `?library_id=${libraryId}` : ''}`),
+  /** 把本库已有的刮削成果存入档案（升级后第一次扫描会自动做）。 */
+  backfillMemory: (libraryId: number) =>
+    post<{ archived: number; tracks: number; message: string }>('/api/tracks/memory/backfill', { library_id: libraryId }),
+  /** 手动按档案回填一次（扫描结束时会自动做）。 */
+  restoreMemory: (libraryId: number) =>
+    post<{ restored: number; tracks: number; message: string }>('/api/tracks/memory/restore', { library_id: libraryId }),
+  /** 音乐库分类浏览：按歌手或专辑列出分组及各组曲目数。 */
+  facets: (params: { library_id: number; by: 'artist' | 'album'; dir?: string; q?: string }) => {
+    const qs = new URLSearchParams({ library_id: String(params.library_id), by: params.by })
+    if (params.dir) qs.set('dir', params.dir)
+    if (params.q) qs.set('q', params.q)
+    return req<FacetResult>(`/api/tracks/facets?${qs.toString()}`)
+  },
   /** 预览「歌手/专辑」分类计划，不改动文件。 */
   classifyPreview: (payload: Record<string, unknown>) => post<ClassifyPlan>('/api/tracks/classify/preview', payload),
   /** 按确认过的计划排入后台分类任务。 */

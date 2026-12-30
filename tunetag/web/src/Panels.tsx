@@ -166,6 +166,7 @@ function AddLibrary({ onDone, onClose }: { onDone: () => void; onClose?: () => v
   const [user, setUser] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
+  const [memoryHint, setMemoryHint] = useState<{ count: number; last_scraped_at: string | null; name: string } | null>(null)
   const qc = useQueryClient()
   const remote = kind !== 'local'
 
@@ -180,10 +181,13 @@ function AddLibrary({ onDone, onClose }: { onDone: () => void; onClose?: () => v
         password,
         probe_write: remote,
       }),
-    onSuccess: () => {
+    onSuccess: (data) => {
       qc.invalidateQueries({ queryKey: ['libraries'] })
+      qc.invalidateQueries({ queryKey: ['memory'] })
       onDone()
-      onClose?.()
+      // 重新添加同一个网盘时先给「之前刮削过 N 首」的提示，别让用户以为要重刮
+      if (data.memory_hint?.count) setMemoryHint(data.memory_hint)
+      else onClose?.()
     },
     onError: (e: Error) => setError(e.message),
   })
@@ -232,9 +236,28 @@ function AddLibrary({ onDone, onClose }: { onDone: () => void; onClose?: () => v
           </div>
         </>
       )}
+      {memoryHint && (
+        <div className="memory-hint">
+          <span className="memory-mark">♻</span>
+          <div>
+            <b>这个网盘之前刮削过 {memoryHint.count} 首</b>
+            <small>
+              刮削档案里还留着这些曲目的标签与候选{memoryHint.last_scraped_at ? `（最近 ${String(memoryHint.last_scraped_at).slice(0, 10)}）` : ''}。
+              扫描后会自动复用，不必重新刮削。
+            </small>
+          </div>
+        </div>
+      )}
       {error && <div className="error">{error}</div>}
-      <button className="primary" disabled={!root || create.isPending} onClick={() => create.mutate()}>
-        {create.isPending ? '探测中…' : '添加'}
+      <button
+        className="primary"
+        disabled={!root || create.isPending}
+        onClick={() => {
+          if (memoryHint) { setMemoryHint(null); onClose?.(); onDone() }
+          else create.mutate()
+        }}
+      >
+        {create.isPending ? '探测中…' : memoryHint ? '知道了，去扫描' : '添加'}
       </button>
     </div>
   )

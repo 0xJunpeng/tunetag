@@ -21,13 +21,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..classify import build_plan
 from ..config import get_settings
+from ..facets import facet_list, id_condition, matching_ids, resolve_groups
 from ..db import get_session
 from ..jobs import enqueue
-from ..models import ApplyLog, Library, Track, TrackTag
+from ..memory import backfill_library, detail_hint, hit_map, is_hit, memory_stats, restore_library
+from ..models import ApplyLog, Library, MemoryHit, Track, TrackTag
 from ..schemas import (
     ApplyRequest,
     BatchApplyRequest,
     ClassifyRequest,
+    MemoryRestoreRequest,
     RollbackRequest,
     ScrapeRequest,
     TrackOut,
@@ -75,6 +78,9 @@ async def list_tracks(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=500),
     lossless: bool = Query(False, description="只列无损格式（FLAC/WAV/ALAC/APE/AIFF/AIF）"),
+    artist: str | None = Query(None, description="按歌手分组浏览（标签优先，目录结构兜底）"),
+    album: str | None = Query(None, description="按专辑分组浏览"),
+    memory: str | None = Query(None, description="hit=已复用刮削档案 / new=未刮削（没有档案）"),
     session: AsyncSession = Depends(get_session),
 ):
     stmt = select(Track)
@@ -100,6 +106,20 @@ async def list_tracks(
         conditions.append(Track.confidence < get_settings().auto_threshold)
     elif bucket == "not_found":
         conditions.append((Track.confidence.is_(None)) | (Track.confidence < get_settings().review_threshold))
+    if library_id is not None and (artist or album):
+        # 归属解析与 /facets 同源：标签优先、目录结构兜底；空结果用 false() 占位
+        groups = await resolve_groups(session, library_id, dir=dir)
+        ids: set[int] | None = None
+        if artist:
+            ids = set(matching_ids(groups, "artist", artist))
+        if album:
+            album_ids = set(matching_ids(groups, "album", album))
+            ids = album_ids if ids is None else ids & album_ids
+        conditions.append(id_condition(sorted(ids or [])))
+    if memory == "hit":
+        conditions.append(Track.id.in_(select(MemoryHit.track_id)))
+    elif memory == "new":
+        conditions.append(Track.id.not_in(select(MemoryHit.track_id)))
     for cond in conditions:
         stmt = stmt.where(cond)
         count_stmt = count_stmt.where(cond)
@@ -108,6 +128,8 @@ async def list_tracks(
     rows = (
         await session.execute(stmt.order_by(Track.rel_path).offset((page - 1) * page_size).limit(page_size))
     ).scalars().all()
+    library = await session.get(Library, library_id) if library_id is not None else None
+    hints = await hit_map(session, [t.id for t in rows], library)
 
     return TrackPage(
         total=total,
@@ -131,6 +153,10 @@ async def list_tracks(
                 audio_hash_bytes=t.audio_hash_bytes,
                 match_by=t.match_by,
                 last_seen_at=t.last_seen_at,
+                memory_hit=t.id in hints,
+                memory_from=hints.get(t.id, {}).get("library_name"),
+                memory_scraped_at=hints.get(t.id, {}).get("scraped_at"),
+                memory_same_library=bool(hints.get(t.id, {}).get("same_library")),
             )
             for t in rows
         ],
@@ -141,6 +167,71 @@ async def list_tracks(
 async def list_fields():
     """字段名与中文标签。前端三列表的列定义来自这里，避免两边各写一套。"""
     return {"fields": [{"name": n, "label": FIELD_LABELS.get(n, n)} for n in FIELDS]}
+
+
+@router.get("/facets")
+async def list_facets(
+    library_id: int,
+    by: str = Query("artist", description="artist / album"),
+    dir: str | None = None,
+    q: str | None = None,
+    session: AsyncSession = Depends(get_session),
+):
+    """音乐库的分类浏览：按歌手或按专辑列出分组及各组曲目数。
+
+    归属与 ``classify`` 整理同源（标签优先、目录结构兜底），分组名可直接作为
+    ``GET /api/tracks`` 的 ``artist`` / ``album`` 参数筛选列表。
+    """
+    if by not in ("artist", "album"):
+        raise HTTPException(400, detail={"code": "facets.bad_by", "message": "分类维度只支持 artist / album"})
+    groups = await resolve_groups(session, library_id, dir=dir)
+    if q:
+        matched = set(
+            (
+                await session.execute(
+                    select(Track.id).where(Track.library_id == library_id, Track.rel_path.like(f"%{q}%"))
+                )
+            ).scalars().all()
+        )
+        groups = {k: v for k, v in groups.items() if k in matched}
+    return {"by": by, "total": len(groups), "groups": facet_list(groups, by)}
+
+
+@router.get("/memory")
+async def get_memory(library_id: int | None = None, session: AsyncSession = Depends(get_session)):
+    """刮削档案总览：多少首歌之前刮削过、按归属库的分布、本库已复用多少首。
+
+    档案与资料库解耦，删掉网盘再重新添加也不会丢；这是「已刮削」提示的数据来源。
+    """
+    library = await session.get(Library, library_id) if library_id is not None else None
+    return await memory_stats(session, library)
+
+
+@router.post("/memory/backfill")
+async def backfill_memory(payload: MemoryRestoreRequest, session: AsyncSession = Depends(get_session)):
+    """把本库已有的刮削成果存入档案（升级后第一次扫描会自动做，也可手动点）。"""
+    library = await _library_or_404(session, payload.library_id)
+    result = await backfill_library(session, library)
+    await session.commit()
+    return {
+        **result,
+        "message": f"已把 {result['archived']} 首已刮削曲目的标签与候选存入档案，之后重新添加这个网盘可直接复用",
+    }
+
+
+@router.post("/memory/restore")
+async def restore_memory(payload: MemoryRestoreRequest, session: AsyncSession = Depends(get_session)):
+    """手动回填一次刮削档案（扫描结束时会自动做，这里给"没走扫描"的场景用）。"""
+    library = await _library_or_404(session, payload.library_id)
+    result = await restore_library(session, library)
+    await session.commit()
+    return {
+        **result,
+        "message": (
+            f"已从刮削档案复用 {result['restored']} 首（历史标签与候选已回填），"
+            f"其余 {result['tracks'] - result['restored']} 首可按正常流程刮削"
+        ),
+    }
 
 
 AUDIO_MIME = {
@@ -348,6 +439,8 @@ async def batch_scrape(payload: ScrapeRequest, session: AsyncSession = Depends(g
         "refresh_tags": payload.refresh_tags,
         # 只跑用户指定的源；空列表 = 所有启用中的源
         "sources": payload.sources or [],
+        # 已复用刮削档案的曲目默认不再向音源发请求
+        "skip_memory": payload.skip_memory,
     }
     job = await enqueue(session, "scrape", library_id, options)  # type: ignore[arg-type]
     await session.commit()
@@ -436,6 +529,8 @@ async def classify_preview(payload: ClassifyRequest, session: AsyncSession = Dep
         dir=payload.dir,
         missing_as_unknown=payload.missing_as_unknown,
         check_remote=True,
+        filename_rule=payload.filename_rule,
+        filename_separator=payload.filename_separator,
     )
     return plan.as_dict()
 
@@ -458,6 +553,8 @@ async def classify_tracks(payload: ClassifyRequest, session: AsyncSession = Depe
             dir=payload.dir,
             missing_as_unknown=payload.missing_as_unknown,
             check_remote=True,
+            filename_rule=payload.filename_rule,
+            filename_separator=payload.filename_separator,
         )
         moves = [
             {"track_id": i.track_id, "from": i.src, "to": i.dst or ""}
@@ -470,7 +567,12 @@ async def classify_tracks(payload: ClassifyRequest, session: AsyncSession = Depe
         session,
         "classify",
         library.id,
-        {"moves": moves, "move_lyrics": payload.move_lyrics},
+        {
+            "moves": moves,
+            "move_lyrics": payload.move_lyrics,
+            "filename_rule": payload.filename_rule,
+            "filename_separator": payload.filename_separator,
+        },
     )
     await session.commit()
     return {"job_id": job.id, "status": job.status, "kind": "classify", "count": len(moves)}
@@ -515,6 +617,7 @@ async def get_track(track_id: int, session: AsyncSession = Depends(get_session))
         "suggest": suggestion,
         "scrape_job_id": job.id if job else None,
         "scraped_at": job.finished_at if job else None,
+        "memory": await detail_hint(session, track_id, library),
         "candidates": [
             {
                 **(cand.raw or {}),
@@ -605,10 +708,22 @@ async def refresh_tags(track_id: int, session: AsyncSession = Depends(get_sessio
 async def scrape_one(
     track_id: int,
     refresh: bool = False,
+    force: bool = Query(False, description="已复用档案时仍强制重新刮削"),
     sources: str | None = Query(None, description="逗号分隔的音源名，如 qq；不传 = 全部启用源"),
     session: AsyncSession = Depends(get_session),
 ):
     track = await _track_or_404(session, track_id)
+    library = await session.get(Library, track.library_id)
+    if not force and await is_hit(session, track_id):
+        hint = await detail_hint(session, track_id, library)
+        where = "该网盘" if hint and hint.get("same_library") else f"「{(hint or {}).get('library_name') or '之前的资料库'}」"
+        return {
+            "job_id": None,
+            "status": "skipped",
+            "skipped": True,
+            "memory": hint,
+            "message": f"该音乐已在{where}刮削过，已复用历史标签与候选，无需重新刮削",
+        }
     names = [s.strip() for s in sources.split(",") if s.strip()] if sources else []
     unknown = [name for name in names if name not in REGISTRY]
     if unknown:

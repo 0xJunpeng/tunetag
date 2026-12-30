@@ -32,6 +32,8 @@ class LibraryOut(BaseModel):
     last_scan_at: datetime | None = None
     track_count: int = 0
     dir_count: int = 0
+    # 添加资料库时的档案提示："这个网盘之前刮削过 N 首"
+    memory_hint: dict | None = None
 
 
 class TreeNode(BaseModel):
@@ -66,6 +68,11 @@ class TrackOut(BaseModel):
     audio_hash_bytes: int | None = None
     match_by: str | None = None
     last_seen_at: datetime | None = None
+    # 刮削档案：这首是否复用了历史成果、来自哪个库、何时刮削
+    memory_hit: bool = False
+    memory_from: str | None = None
+    memory_scraped_at: datetime | None = None
+    memory_same_library: bool = False
 
 
 class TrackPage(BaseModel):
@@ -133,6 +140,8 @@ class ScrapeRequest(BaseModel):
     limit: int | None = Field(None, ge=1, le=5000)
     refresh_tags: bool = False
     sources: list[str] | None = None
+    # 默认跳过已复用刮削档案的曲目，不重复向音源发请求；显式关掉可强制重刮
+    skip_memory: bool = True
 
 
 class ApplyRequest(BaseModel):
@@ -172,19 +181,29 @@ class BatchApplyRequest(BaseModel):
     write_folder_cover: bool | None = None
 
 
+class MemoryRestoreRequest(BaseModel):
+    library_id: int
+
+
 class RollbackRequest(BaseModel):
     log_id: int
 
 
 class ClassifyRequest(BaseModel):
-    """按「歌手/专辑」整理的预览与执行参数。"""
+    """按「歌手/专辑」整理（含可选重命名）的预览与执行参数。"""
 
     library_id: int
     dir: str | None = None
     # 缺歌手/专辑时用「未知歌手」「未知专辑」兜底；默认跳过，避免造垃圾目录
     missing_as_unknown: bool = False
-    # 同时移动同名的 .lrc 歌词文件
+    # 同时移动同名的 .lrc 歌词文件；改文件名时 .lrc 会跟着改成同名
     move_lyrics: bool = True
+    # 文件名命名规则，keep = 保持原文件名
+    filename_rule: Literal[
+        "keep", "artist_title", "title", "title_artist", "track_title", "artist_album_title"
+    ] = "keep"
+    # 多片段规则的连接符，默认 " - "
+    filename_separator: str = Field(" - ", max_length=8)
     # 执行时仅移动预览中确认的条目（预览后标签若变了会跳过）
     plan: list[dict] | None = None
 

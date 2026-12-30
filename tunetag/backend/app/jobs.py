@@ -43,7 +43,8 @@ from sqlalchemy import func, select, update
 
 from .classify import sync_moved_track
 from .db import get_session_factory
-from .models import Job, JobItem, Library, Track, utcnow
+from .memory import backfill_library, restore_library, snapshot_track
+from .models import Job, JobItem, Library, MemoryHit, Track, utcnow
 from .scan.scanner import scan_library
 from .scrape.runner import scrape_track, suggest_for_track
 from .sources import build_sources
@@ -225,9 +226,16 @@ class JobRunner:
                     )
                     # 被取消/暂停时别把消息改成「扫描完成」，否则用户以为跑完了
                     if not await should_stop():
+                        # 扫描收尾按音频指纹回填刮削档案：重新添加同一网盘时，
+                        # 之前刮削过的曲目不必再向音源发一遍请求。
+                        restored = await restore_library(session, library)
+                        # 老版本升级上来的库里已有刮削成果，顺手补进档案
+                        await backfill_library(session, library)
+                        await session.commit()
+                        reused = f"｜已刮削档案复用 {restored['restored']} 首，无需重新刮削" if restored["restored"] else ""
                         job.message = (
                             f"扫描完成｜共 {stats.audio_seen} 首，列目录 {stats.dirs_listed}，"
-                            f"读标签 {stats.meta_read}，新增 {stats.tracks_added}"
+                            f"读标签 {stats.meta_read}，新增 {stats.tracks_added}{reused}"
                         )
                 elif job.kind == "scrape":
                     await self._ensure_items(session, job, library, options, kind="scrape")
@@ -486,6 +494,11 @@ class JobRunner:
                     if track is not None:
                         track.status = "failed"
                 await session.commit()
+                # 落刮削档案：删库 / 重新添加网盘后靠它认出「这首已刮削过」
+                try:
+                    await snapshot_track(session, track, library)
+                except Exception:  # noqa: BLE001 - 档案是旁路能力，绝不影响刮削结果
+                    pass
                 done += 1
                 await self._check_control(session, job, done, total, f"已刮 {done}/{total}，命中 {matched}")
         finally:
@@ -525,6 +538,7 @@ class JobRunner:
                     continue
 
                 payload = json.loads(item.payload or "{}")
+                wrote_ok = False
                 try:
                     fields = payload.get("fields") or {}
                     cover_url = payload.get("cover_url")
@@ -572,6 +586,7 @@ class JobRunner:
                     )
                     if result.ok:
                         ok += 1
+                        wrote_ok = True
                         await self._mark(session, item, "success", None, None, {"fields": sorted(fields)})
                     else:
                         await self._mark(
@@ -586,6 +601,12 @@ class JobRunner:
                     await self._mark(session, item, "failed", "apply.failed", f"{type(exc).__name__}: {exc}")
                     failed.append(f"#{track_id} {type(exc).__name__}")
                 await session.commit()
+                # 写入成功后的标签就是最终成果，更新档案的 applied_at / 快照
+                if wrote_ok:
+                    try:
+                        await snapshot_track(session, track, library, applied=True)
+                    except Exception:  # noqa: BLE001 - 同上，旁路能力
+                        pass
                 done += 1
                 await self._check_control(
                     session, job, done, total, f"已写入 {done}/{total}（成功 {ok}，失败 {len(failed)}）"
@@ -641,7 +662,7 @@ class JobRunner:
                         if exc.code != "storage.not_found":
                             raise
 
-                    await adapter.move(src, dst)
+                    await adapter.move(src, dst, overwrite=False)
                     try:
                         info = await adapter.stat(dst)
                         if info.size:
@@ -694,7 +715,7 @@ async def _move_sidecar_lrc(adapter, src: str, dst: str) -> str:  # noqa: ANN001
         if exc.code != "storage.not_found":
             return ""
     try:
-        await adapter.move(src, dst)
+        await adapter.move(src, dst, overwrite=False)
         return "（含 .lrc）"
     except StorageError:
         return ""
@@ -724,9 +745,15 @@ async def _select_tracks(session, library: Library, options: dict) -> list[Track
             out = [t for t in out if t.confidence is not None and t.confidence >= float(options["min_confidence"])]
         if options.get("skip_applied"):
             out = [t for t in out if t.status != "applied"]
+        if options.get("skip_memory"):
+            hit_ids = set((await session.execute(select(MemoryHit.track_id))).scalars().all())
+            out = [t for t in out if t.id not in hit_ids]
         return out
 
     stmt = select(Track).where(Track.library_id == library.id, Track.status != "missing")
+    # 已复用刮削档案的曲目默认不进批量刮削队列（用户可在请求里关掉 skip_memory）
+    if options.get("skip_memory"):
+        stmt = stmt.where(Track.id.not_in(select(MemoryHit.track_id)))
     # 只在写入任务里显式传；刮削任务仍然允许重刮已写入的曲目
     if options.get("skip_applied"):
         stmt = stmt.where(Track.status != "applied")

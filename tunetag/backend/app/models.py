@@ -250,3 +250,58 @@ class SourceConfig(Base):
     credentials: Mapped[str | None] = mapped_column(Text)
     rate_limit: Mapped[float] = mapped_column(Float, nullable=False, default=3.0)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class TrackMemory(Base):
+    """刮削档案：按音频指纹记住「这首音乐之前刮削过」。
+
+    与资料库**解耦**：删掉资料库时 Track / Entry / TrackTag / ScrapeJob /
+    Candidate / ApplyLog 全被 ``ondelete=CASCADE`` 清掉，但本表保留。重新添加
+    同一个网盘并扫描后，按指纹把标签、候选、置信度回填，不必再向音源发一遍请求。
+
+    ``key`` 优先用 audio_hash（内容指纹，文件改名/换目录/换网盘都能认出）；
+    没有指纹时用 ``文件名|大小`` 兜底，只在同一份文件上才成立。
+    """
+
+    __tablename__ = "track_memory"
+
+    key: Mapped[str] = mapped_column(String(96), primary_key=True)
+    audio_hash: Mapped[str | None] = mapped_column(String(64))
+    library_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    library_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    library_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    rel_path: Mapped[str] = mapped_column(Text, nullable=False)
+    filename: Mapped[str] = mapped_column(Text, nullable=False)
+    size: Mapped[int | None] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(12), nullable=False, default="new")
+    confidence: Mapped[float | None] = mapped_column(Float)
+    # 标签快照 {field: {value, origin, confidence}} 与候选 payload 列表
+    tags_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    candidates_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    scraped_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    hits: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        Index("idx_memory_library", "library_key"),
+        Index("idx_memory_hash", "audio_hash"),
+    )
+
+
+class MemoryHit(Base):
+    """某首曲目已经复用过档案。
+
+    删库时随 Track 一起级联删除（档案本身不删），这样同一个 Track 只恢复一次；
+    重新添加资料库生成新 Track 后又会重新命中档案。
+    """
+
+    __tablename__ = "memory_hit"
+
+    track_id: Mapped[int] = mapped_column(ForeignKey("track.id", ondelete="CASCADE"), primary_key=True)
+    memory_key: Mapped[str] = mapped_column(String(96), nullable=False)
+    library_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    restored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    __table_args__ = (Index("idx_memory_hit_library", "library_key"),)

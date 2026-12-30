@@ -117,8 +117,10 @@ class LocalStorage:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, target)
 
-    async def move(self, src: str, dst: str) -> None:
+    async def move(self, src: str, dst: str, *, overwrite: bool = True) -> None:
         target = self._path(dst)
+        if not overwrite and target.exists():
+            raise StorageError("storage.conflict", f"目标已存在，未覆盖：{dst}")
         target.parent.mkdir(parents=True, exist_ok=True)
         self._path(src).replace(target)
 

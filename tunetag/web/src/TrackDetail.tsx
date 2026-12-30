@@ -113,7 +113,10 @@ export function TrackDetail({
 
   const autoScrape = useMutation({
     mutationFn: () => api.scrape(trackId, false, source ? [source] : undefined),
-    onSuccess: (res) => { setAutoWaiting(true); onJob?.(res.job_id) },
+    onSuccess: (res) => {
+      if (res.job_id) { setAutoWaiting(true); onJob?.(res.job_id) }
+      else setMessage(res.message ?? '这首已刮削过，已复用历史结果')
+    },
     onError: (e: Error) => setMessage(`自动刮削没排上：${e.message}`),
   })
   // 不需要刮削、但左栏连文件自带标签都没有时，轻量补一次（不查音源）
@@ -326,8 +329,12 @@ export function TrackDetail({
   })
 
   const doScrape = useMutation({
-    mutationFn: (refresh: boolean) => api.scrape(trackId, refresh, source ? [source] : undefined),
-    onSuccess: (res) => { setMessage(`刮削任务 #${res.job_id} 已排队`); onJob?.(res.job_id) },
+    // 手动「重新刮削」是明确意图，force 才能越过档案跳过规则
+    mutationFn: (refresh: boolean) => api.scrape(trackId, refresh, source ? [source] : undefined, true),
+    onSuccess: (res) => {
+      if (res.job_id) { setMessage(`刮削任务 #${res.job_id} 已排队`); onJob?.(res.job_id) }
+      else setMessage(res.message ?? '这首已刮削过，已复用历史结果')
+    },
     onError: (e: Error) => setMessage(e.message),
   })
 
@@ -391,6 +398,19 @@ export function TrackDetail({
         </div>
       </div>
 
+      {d.memory && (
+        <div className="memory-tip">
+          <span className="memory-mark">♻</span>
+          <div>
+            <b>该音乐已{d.memory.same_library ? '在该网盘' : `在「${d.memory.library_name}」`}刮削过</b>
+            <small>
+              历史标签与 {d.memory.candidate_count} 条候选已复用，无需重新刮削
+              {d.memory.scraped_at ? ` · 上次刮削 ${String(d.memory.scraped_at).slice(0, 10)}` : ''}
+              {' · 需要更新可点「重新刮削」'}
+            </small>
+          </div>
+        </div>
+      )}
       {message && <div className="detail-msg">{message}</div>}
 
       <div className="split-grid">

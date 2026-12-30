@@ -36,6 +36,7 @@ tunetag/reports/
 清理备份_*.tar.gz
 音乐刮削站-开发计划.md
 guaxue.html
+*.miora
 *.log
 .DS_Store
 .idea/
