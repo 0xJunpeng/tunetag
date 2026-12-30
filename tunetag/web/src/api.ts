@@ -201,7 +201,7 @@ export type TrackDetail = {
     before: Record<string, unknown>
     after: Record<string, unknown>
   }[]
-  library: { id: number | null; writable: boolean; kind: string | null }
+  library: { id: number | null; writable: boolean; can_move: boolean; kind: string | null }
   quota: { used: number; limit: number; remaining: number; date: string }
   thresholds: { auto: number; review: number }
 }
@@ -367,6 +367,11 @@ export const api = {
   refreshTags: (id: number) => post<{ ok: boolean; message?: string; tags: Record<string, string> }>(`/api/tracks/${id}/refresh-tags`),
   preview: (id: number, payload: Record<string, unknown>) => post<ApplyResult>(`/api/tracks/${id}/apply`, { ...payload, mode: 'preview' }),
   apply: (id: number, payload: Record<string, unknown>) => post<{ job_id: number; status: string }>(`/api/tracks/${id}/apply`, { ...payload, mode: 'write' }),
+  /** 音乐信息里改文件名：真实移动文件并同步索引，同步返回结果（非后台任务）。 */
+  renameTrack: (id: number, filename: string, moveLyrics = true) =>
+    post<{ ok: boolean; changed: boolean; rel_path: string; name: string; note?: string; message: string }>(
+      `/api/tracks/${id}/rename`, { filename, move_lyrics: moveLyrics },
+    ),
   rollback: (id: number, logId: number) => post<{ job_id: number }>(`/api/tracks/${id}/rollback`, { log_id: logId }),
   batchApply: (payload: Record<string, unknown>) => post<{ job_id: number | null; count: number; message?: string }>('/api/tracks/batch-apply', payload),
   /** 刮削档案总览：多少首之前刮削过、按归属库分布、本库已复用多少首。 */

@@ -26,7 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import Entry, Library, Track, TrackTag
-from .scan.scanner import fingerprint_of
+from .scan.scanner import AUDIO_EXTS, fingerprint_of
 from .sources.base import split_list
 from .storage import create_adapter
 from .storage.base import StorageError, gather_limited
@@ -184,6 +184,50 @@ def build_filename(
     if not new_stem:
         return filename, note or "标签不足，保持原文件名"
     return new_stem + ext, note
+
+
+def normalize_filename(raw: str, original: str) -> str:
+    """把用户在音乐信息里输入的文件名洗成安全名，**保留原扩展名**。
+
+    允许带或不带扩展名输入；带了已知音频扩展名会剥掉后统一补回原扩展名，
+    避免手工改名把 ``.flac`` 改成 ``.mp3`` 导致扫描/格式判断错乱。
+    非法字符、路径分隔符、Windows 保留名一律拦下（抛 ``ValueError``）。
+    """
+    _, orig_ext = posixpath.splitext(posixpath.basename(original))
+    name = (raw or "").strip()
+    if not name or name in (".", "..") or "/" in name or "\\" in name:
+        raise ValueError("文件名不能为空，也不能包含 / 或 \\")
+    stem, ext = posixpath.splitext(name)
+    if ext and (ext.lower() == orig_ext.lower() or ext.lower() in AUDIO_EXTS):
+        name = stem
+    clean = safe_segment(name)
+    if not clean or clean in (".", "..") or clean.upper() in _RESERVED:
+        raise ValueError("文件名含非法字符或系统保留名，请换一个")
+    return clean + orig_ext
+
+
+def replace_ext(rel: str, ext: str) -> str:
+    base, dot, _ = rel.rpartition(".")
+    return f"{base if dot else rel}{ext}"
+
+
+async def move_sidecar_lrc(adapter: Any, src: str, dst: str) -> str:
+    """顺手移动同名 .lrc，失败不影响主文件，也不覆盖已有歌词。"""
+    try:
+        await adapter.stat(src)
+    except StorageError:
+        return ""
+    try:
+        await adapter.stat(dst)
+        return ""
+    except StorageError as exc:
+        if exc.code != "storage.not_found":
+            return ""
+    try:
+        await adapter.move(src, dst, overwrite=False)
+        return "（含 .lrc）"
+    except StorageError:
+        return ""
 
 
 def _album_key(album: str | None) -> str:

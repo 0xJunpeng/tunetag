@@ -181,6 +181,14 @@ class BatchApplyRequest(BaseModel):
     write_folder_cover: bool | None = None
 
 
+class RenameRequest(BaseModel):
+    """音乐信息里改文件名：只给文件名（可带或不带扩展名），目录不变。"""
+
+    filename: str = Field(min_length=1, max_length=255)
+    # 同名 .lrc 歌词文件跟着改名
+    move_lyrics: bool = True
+
+
 class MemoryRestoreRequest(BaseModel):
     library_id: int
 

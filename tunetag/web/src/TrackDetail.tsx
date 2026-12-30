@@ -106,6 +106,8 @@ export function TrackDetail({
   const [preview, setPreview] = useState<ApplyResult | null>(null)
   const [message, setMessage] = useState('')
   const [lyricsExpanded, setLyricsExpanded] = useState(false)
+  // 文件名（音乐信息里可直接改），输入可带或不带扩展名，后端统一保留原扩展名
+  const [filenameDraft, setFilenameDraft] = useState('')
   const [inited, setInited] = useState<number | null>(null)
 
   const d = detail.data
@@ -157,6 +159,7 @@ export function TrackDetail({
     setPreview(null)
     setMessage('')
     setLyricsExpanded(false)
+    setFilenameDraft(d.name)
     setInited(d.id)
   }, [d, inited])
 
@@ -178,6 +181,10 @@ export function TrackDetail({
       return (c.value ?? null) !== (currentValue(f.name) ?? null)
     }).map((f) => f.name)
   }, [choice, d])
+
+  // 文件名改动（与「保存」联动：先真实改名，再写标签）
+  const filenameChanged = !!d && filenameDraft.trim() !== d.name
+  const canRename = !!d?.library.can_move
 
   // 右栏 → 左栏：填单个字段
   const fillField = (field: string, value: string | null, origin: string) => {
@@ -246,7 +253,8 @@ export function TrackDetail({
     setCoverKey(null)
     setCoverUpload(null)
     setPreview(null)
-    setMessage('已恢复为文件现有标签')
+    setFilenameDraft(d?.name ?? '')
+    setMessage('已恢复为文件现有标签与文件名')
   }
 
   const buildFields = (): Record<string, string | null> => {
@@ -308,18 +316,40 @@ export function TrackDetail({
     onError: (e: Error) => setMessage(e.message),
   })
 
+  const doRename = useMutation({
+    // 已有的同名 .lrc 始终跟着改名，与「生成 .lrc」开关无关
+    mutationFn: () => api.renameTrack(trackId, filenameDraft.trim()),
+    onSuccess: (res) => {
+      setFilenameDraft(res.name)
+      setMessage(res.message)
+      qc.invalidateQueries({ queryKey: ['track', trackId] })
+      qc.invalidateQueries({ queryKey: ['tracks'] })
+    },
+    onError: (e: Error) => setMessage(e.message),
+  })
+
   const doWrite = useMutation({
-    mutationFn: () =>
-      api.apply(trackId, {
+    mutationFn: async () => {
+      // 改名是一次 MOVE，同步完成；失败就中断，不把标签写到旧路径上
+      let renamed = ''
+      if (filenameChanged) {
+        const r = await api.renameTrack(trackId, filenameDraft.trim())
+        setFilenameDraft(r.name)
+        renamed = r.name
+        qc.invalidateQueries({ queryKey: ['tracks'] })
+      }
+      const res = await api.apply(trackId, {
         fields: buildFields(),
         cover_url: coverUrl(),
         cover_upload: coverUpload?.token ?? null,
         write_lrc: sideLrc,
         write_folder_cover: sideCover,
-      }),
-    onSuccess: (res) => {
+      })
+      return { res, renamed }
+    },
+    onSuccess: ({ res, renamed }) => {
       setPreview(null)
-      setMessage(`已保存，正在写入文件（任务 #${res.job_id}）`)
+      setMessage(`${renamed ? `已改名为 ${renamed}；` : ''}已保存，正在写入文件（任务 #${res.job_id}）`)
       onJob?.(res.job_id)
       qc.invalidateQueries({ queryKey: ['track', trackId] })
       // 文件内嵌封面可能已变，用新时间戳重新拉原封面
@@ -364,6 +394,11 @@ export function TrackDetail({
 
   const top = d.candidates[0]
   const coverCands = d.candidates.filter((c) => c.cover_url)
+  const saveDisabled =
+    (!changed.length && !coverDirty && !filenameChanged) ||
+    ((changed.length > 0 || coverDirty) && !d.library.writable) ||
+    (filenameChanged && !canRename) ||
+    doWrite.isPending
 
   return (
     <aside className="detail detail-split">
@@ -384,8 +419,8 @@ export function TrackDetail({
           {onPlayNext && <button className="ghost" onClick={() => onPlayNext(trackId)}>＋ 下一首播放</button>}
           <button
             className="primary"
-            title="保存当前音乐信息并写入音频文件标签（含封面改动）"
-            disabled={(!changed.length && !coverDirty) || !d.library.writable || doWrite.isPending}
+            title="保存当前音乐信息：先改文件名（如有改动），再写入音频文件标签与封面"
+            disabled={saveDisabled}
             onClick={() => doWrite.mutate()}
           >
             {doWrite.isPending ? '保存中…' : '保存'}
@@ -418,7 +453,7 @@ export function TrackDetail({
         <section className="dpane dpane-edit">
           <div className="dpane-head">
             <span className="dpane-title"><span className="dpane-ico">♪</span>音乐信息</span>
-            <button className="ghost small" disabled={!changed.length && !coverDirty} onClick={resetAll}>恢复原值</button>
+            <button className="ghost small" disabled={!changed.length && !coverDirty && !filenameChanged} onClick={resetAll}>恢复原值</button>
           </div>
           <div className="dpane-body">
             {/* 封面编辑：文件原封面 / 上传本地图片 / 刮削候选，三选一 */}
@@ -495,6 +530,33 @@ export function TrackDetail({
                   onChange={(e) => doUpload(e.target.files?.[0])}
                 />
               </div>
+            </div>
+
+            {/* 文件名：真实 MOVE，扩展名自动保留 */}
+            <div className="section-title">文件名<span className="cover-src">扩展名自动保留</span></div>
+            <div className="filename-edit">
+              <input
+                className={`edit-input ${filenameChanged ? 'changed' : ''}`}
+                value={filenameDraft}
+                placeholder="输入新文件名"
+                disabled={!canRename}
+                onChange={(e) => { setFilenameDraft(e.target.value); setPreview(null) }}
+              />
+              {filenameChanged && (
+                <button className="ghost small" title="恢复原文件名" onClick={() => setFilenameDraft(d.name)}>↺</button>
+              )}
+              <button
+                className="primary small"
+                title="真实移动网盘 / 本地文件并同步索引，同名 .lrc 一起改名"
+                disabled={!filenameChanged || !canRename || doRename.isPending || doWrite.isPending}
+                onClick={() => doRename.mutate()}
+              >
+                {doRename.isPending ? '改名中…' : '改文件名'}
+              </button>
+            </div>
+            <div className="hint" style={{ margin: '4px 0 14px' }}>
+              可只填曲名（自动补原扩展名）。改名会真实移动文件，不覆盖已有文件；点「保存」会先改名再写标签。
+              {!canRename && <b style={{ color: 'var(--warn)' }}> 当前资料库不支持移动文件，改名不可用。</b>}
             </div>
 
             {/* 字段编辑 */}
@@ -608,8 +670,8 @@ export function TrackDetail({
             </button>
             <button
               className="primary"
-              title="保存当前音乐信息并写入音频文件标签（含封面改动）"
-              disabled={(!changed.length && !coverDirty) || !d.library.writable || doWrite.isPending}
+              title="保存当前音乐信息：先改文件名（如有改动），再写入音频文件标签与封面"
+              disabled={saveDisabled}
               onClick={() => doWrite.mutate()}
             >
               {doWrite.isPending ? '保存中…' : '保存'}

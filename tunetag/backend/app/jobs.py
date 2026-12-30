@@ -41,7 +41,7 @@ import time
 import httpx
 from sqlalchemy import func, select, update
 
-from .classify import sync_moved_track
+from .classify import move_sidecar_lrc, replace_ext, sync_moved_track
 from .db import get_session_factory
 from .memory import backfill_library, restore_library, snapshot_track
 from .models import Job, JobItem, Library, MemoryHit, Track, utcnow
@@ -675,8 +675,8 @@ class JobRunner:
 
                     lrc_note = ""
                     if options.get("move_lyrics", True):
-                        lrc_src, lrc_dst = _replace_ext(src, ".lrc"), _replace_ext(dst, ".lrc")
-                        lrc_note = await _move_sidecar_lrc(adapter, lrc_src, lrc_dst)
+                        lrc_src, lrc_dst = replace_ext(src, ".lrc"), replace_ext(dst, ".lrc")
+                        lrc_note = await move_sidecar_lrc(adapter, lrc_src, lrc_dst)
                     await self._mark(session, item, "success", None, None, {"from": src, "to": dst, "note": lrc_note})
                     moved += 1
                 except Exception as exc:  # noqa: BLE001 - 单条失败不拖垮整批
@@ -695,30 +695,6 @@ class JobRunner:
         if failed:
             msg += "；" + "；".join(failed[:5])
         return msg
-
-
-def _replace_ext(rel: str, ext: str) -> str:
-    base, dot, _ = rel.rpartition(".")
-    return f"{base if dot else rel}{ext}"
-
-
-async def _move_sidecar_lrc(adapter, src: str, dst: str) -> str:  # noqa: ANN001
-    """顺手移动同名 .lrc，失败不影响主文件，也不覆盖已有歌词。"""
-    try:
-        await adapter.stat(src)
-    except StorageError:
-        return ""
-    try:
-        await adapter.stat(dst)
-        return ""
-    except StorageError as exc:
-        if exc.code != "storage.not_found":
-            return ""
-    try:
-        await adapter.move(src, dst, overwrite=False)
-        return "（含 .lrc）"
-    except StorageError:
-        return ""
 
 
 async def _cover_for_track(session, track: Track) -> str | None:  # noqa: ANN001

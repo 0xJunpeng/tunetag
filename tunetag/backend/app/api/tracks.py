@@ -26,11 +26,13 @@ from ..db import get_session
 from ..jobs import enqueue
 from ..memory import backfill_library, detail_hint, hit_map, is_hit, memory_stats, restore_library
 from ..models import ApplyLog, Library, MemoryHit, Track, TrackTag
+from ..rename import RenameError, rename_track
 from ..schemas import (
     ApplyRequest,
     BatchApplyRequest,
     ClassifyRequest,
     MemoryRestoreRequest,
+    RenameRequest,
     RollbackRequest,
     ScrapeRequest,
     TrackOut,
@@ -645,6 +647,7 @@ async def get_track(track_id: int, session: AsyncSession = Depends(get_session))
         "library": {
             "id": library.id if library else None,
             "writable": bool(library.writable) if library else False,
+            "can_move": bool(library.capabilities & CAP_MOVE) if library else False,
             "kind": library.kind if library else None,
         },
         "quota": quota_snapshot(),
@@ -824,6 +827,20 @@ async def apply(track_id: int, payload: ApplyRequest, session: AsyncSession = De
     )
     await session.commit()
     return {"job_id": job.id, "status": job.status, "kind": "apply"}
+
+
+@router.post("/{track_id}/rename")
+async def rename(track_id: int, payload: RenameRequest, session: AsyncSession = Depends(get_session)):
+    """音乐信息里改文件名：真实 MOVE（不覆盖），同名 .lrc 跟随，索引同步。"""
+    track = await _track_or_404(session, track_id)
+    library = await _library_or_404(session, track.library_id)
+    _require_move(library)
+    try:
+        return await rename_track(
+            session, track, library, payload.filename, move_lyrics=payload.move_lyrics
+        )
+    except RenameError as exc:
+        raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
 
 
 @router.post("/{track_id}/rollback")

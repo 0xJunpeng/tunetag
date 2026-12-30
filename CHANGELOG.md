@@ -13,6 +13,16 @@
 
 ---
 
+## v0.3.0 — 2026-12-30
+
+**音乐信息里改文件名**
+- 曲目详情左栏新增「文件名」编辑区，可只填曲名（自动补原扩展名）；点「改文件名」真实移动网盘 / 本地文件，点「保存」会先改名再写标签，改名失败不继续写标签。
+- 新接口 `POST /api/tracks/{id}/rename`（同步返回，不排后台任务）；详情接口新增 `library.can_move`，不支持 MOVE 的库禁用并提示。
+- 与自动分类共用安全底线：WebDAV MOVE `Overwrite: F` / 本地文件移动，绝不覆盖；同名 `.lrc` 跟随改名；`Track`/`Entry` 索引同步，失败会把文件移回原路径。
+- 文件名清洗复用 `normalize_filename`：拦路径穿越、`/ \ : * ?` 等非法字符、Windows 保留名，扩展名一律按原文件保留；冲突返回 `rename.conflict`、非法输入返回 `rename.invalid`。
+- 抽公共 helper（`normalize_filename` / `replace_ext` / `move_sidecar_lrc`）到 `classify.py`，`jobs.py` 改为引用，避免两套改名逻辑。
+- 新增 `tests/test_rename.py`；后端测试 133 项全绿、前端构建通过、浅色/深色主题 CDP 核对。
+
 ## v0.2.0 — 2026-12-30
 
 **刮削档案（不再重复刮削）**
